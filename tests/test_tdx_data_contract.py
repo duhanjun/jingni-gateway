@@ -28,7 +28,7 @@ class FakeTdxData:
             "stock_code": stock_code,
             "field_list": field_list,
         })
-        return {"ErrorId": "0", "Code": stock_code, "Price": 10.0}
+        return {"ErrorId": "0", "Code": stock_code, "Now": 10.0}
 
 
 class FakeTdxProvider:
@@ -106,7 +106,7 @@ def test_snapshot_rejects_non_string_or_blank_stock_code(tdx_client, stock_code)
 
 @pytest.mark.parametrize(
     "field_list",
-    ["Price", ["Price", 1], ["Price", "  "], [None]],
+    ["Now", ["Now", 1], ["Now", "  "], [None]],
 )
 def test_snapshot_rejects_invalid_field_list(tdx_client, field_list):
     client, module = tdx_client
@@ -127,14 +127,14 @@ def test_snapshot_passes_valid_string_and_fields(tdx_client):
     body = _execute(
         client,
         "get_market_snapshot",
-        {"stock_code": "600000.SH", "field_list": ["Price", "Volume"]},
+        {"stock_code": "600000.SH", "field_list": ["Now", "Volume"]},
     )
 
     assert body["success"] is True
     assert body["data"]["Code"] == "600000.SH"
     assert module.calls == [{
         "stock_code": "600000.SH",
-        "field_list": ["Price", "Volume"],
+        "field_list": ["Now", "Volume"],
     }]
 
 
@@ -159,12 +159,12 @@ def test_snapshot_positional_args_are_validated(tdx_client):
     ok = _execute(
         client,
         "get_market_snapshot",
-        args=["600000.SH", ["Price"]],
+        args=["600000.SH", ["Now"]],
     )
     assert ok["success"] is True
     assert module.calls == [{
         "stock_code": "600000.SH",
-        "field_list": ["Price"],
+        "field_list": ["Now"],
     }]
 
     module.calls.clear()
@@ -176,3 +176,5 @@ def test_snapshot_positional_args_are_validated(tdx_client):
     assert bad["success"] is False
     assert bad["error_code"] == "INVALID_ARGUMENT"
     assert module.calls == []
+
+
