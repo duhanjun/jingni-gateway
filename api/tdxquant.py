@@ -18,6 +18,7 @@ from api.deps import get_api_key
 from core.executor import API_MIN_TIMEOUT, normalize_timeout, run_module_call
 from core.capabilities import build_capability_snapshot, evaluate_rpc
 from core.rpc import InvalidRpcArguments, validate_kwargs
+from core.tdx_contract import validate_tdx_data_arguments
 from core.tdx_trade import TdxNotLoggedInError, TdxTradeService
 from models.common import RpcExecuteRequest
 from providers.base import serialize_data
@@ -234,9 +235,10 @@ async def execute_tdx_rpc(
             }
 
         kwargs = dict(request.kwargs)
+        args = tuple(request.args)
+        validate_tdx_data_arguments(request.function, kwargs, args)
         validate_kwargs(func, kwargs, request.args)
         timeout = normalize_timeout(request.timeout or 30, minimum=API_MIN_TIMEOUT)
-        args = tuple(request.args)
 
         def _invoke():
             # tq.initialize 是阻塞调用，必须留在 tdxquant 串行执行器里

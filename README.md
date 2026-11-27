@@ -344,6 +344,7 @@ TDX 数据参数：
   - `53` 北交所
   - 其他分类值以当前终端返回为准
 - `get_market_data` 的分钟线依赖终端已下载盘后数据/Level2；当前终端 `1m/5m/15m/30m/1h` 为空，`60m` 返回错误结构。
+- `get_market_snapshot` 的 `stock_code` 只接受单个非空字符串，`field_list` 只接受字符串数组或 `None`；传 list/数字/字符串字段列表会在入口层返回 `INVALID_ARGUMENT`，不再出现 `success=true` 的空数据。批量标的请拆成多次调用。
 - `get_kzz_info` 只接受可转债代码，例如 `123039.SZ`；终端无数据包时返回空。
 
 ---
