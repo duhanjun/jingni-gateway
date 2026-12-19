@@ -45,7 +45,8 @@ class TestWebSocketConnection:
         print_test_header("test_websocket_connect_success", "测试 WebSocket 连接成功", "test_api_websocket.py")
         
         with WebSocketTestClient(app).websocket_connect(
-            f"/ws?client_id={TEST_CLIENT_ID}&api_key={TEST_API_KEY}"
+            f"/ws?client_id={TEST_CLIENT_ID}",
+            headers={"X-API-Key": TEST_API_KEY},  # T1：凭据走握手 Header
         ) as websocket:
             # 应该收到连接成功消息
             data = websocket.receive_json()
@@ -61,7 +62,8 @@ class TestWebSocketConnection:
         
         try:
             with WebSocketTestClient(app).websocket_connect(
-                f"/ws?client_id={TEST_CLIENT_ID}&api_key=invalid_key"
+                f"/ws?client_id={TEST_CLIENT_ID}",
+                headers={"X-API-Key": "invalid_key"},
             ) as websocket:
                 pass
             assert False, "应该拒绝无效 API Key"
@@ -94,7 +96,8 @@ class TestWebSocketSubscribe:
         print_test_header("test_subscribe_quote", "测试订阅行情", "test_api_websocket.py")
         
         with WebSocketTestClient(app).websocket_connect(
-            f"/ws?client_id={TEST_CLIENT_ID}&api_key={TEST_API_KEY}"
+            f"/ws?client_id={TEST_CLIENT_ID}",
+            headers={"X-API-Key": TEST_API_KEY},  # T1：凭据走握手 Header
         ) as websocket:
             # 接收连接成功消息
             websocket.receive_json()
@@ -119,7 +122,8 @@ class TestWebSocketSubscribe:
         print_test_header("test_subscribe_whole_quote", "测试订阅全量行情", "test_api_websocket.py")
         
         with WebSocketTestClient(app).websocket_connect(
-            f"/ws?client_id={TEST_CLIENT_ID}&api_key={TEST_API_KEY}"
+            f"/ws?client_id={TEST_CLIENT_ID}",
+            headers={"X-API-Key": TEST_API_KEY},  # T1：凭据走握手 Header
         ) as websocket:
             # 接收连接成功消息
             websocket.receive_json()
@@ -148,7 +152,8 @@ class TestWebSocketRPC:
         print_test_header("test_rpc_call_via_websocket", "测试通过 WebSocket 调用 RPC 接口", "test_api_websocket.py")
         
         with WebSocketTestClient(app).websocket_connect(
-            f"/ws?client_id={TEST_CLIENT_ID}&api_key={TEST_API_KEY}"
+            f"/ws?client_id={TEST_CLIENT_ID}",
+            headers={"X-API-Key": TEST_API_KEY},  # T1：凭据走握手 Header
         ) as websocket:
             # 接收连接成功消息
             websocket.receive_json()

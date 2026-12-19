@@ -163,21 +163,6 @@ class GMProvider(BaseProvider):
         else:
             return None
 
-    def is_function_whitelisted(self, module: str, function: str) -> bool:
-        """
-        检查函数是否在白名单中。
-        
-        参数：
-            module: 模块名称
-            function: 函数名称
-        
-        返回：
-            在白名单中返回 True，否则返回 False
-        """
-        if module not in self._rpc_whitelist:
-            return False
-        return function in self._rpc_whitelist[module]
-
     def get_version(self) -> str:
         """
         获取 GM 版本信息。

@@ -74,8 +74,12 @@ TYPED_ONLY_FUNCTIONS: Dict[Tuple[str, str], frozenset] = {
 }
 
 TYPED_ONLY_REASONS: Dict[Tuple[str, str], str] = {
+    ("xtquant", "xtdata"): (
+        "T2：高危/状态改写函数已移出通用 RPC 面，见 unsupported 区"
+    ),
     ("xtquant", "xttrader"): (
-        "下单/撤单只允许走 /api/v1/xtquant/trade/order|cancel"
+        "下单/撤单只允许走 /api/v1/xtquant/trade/order|cancel；"
+        "T2 高危函数已移出通用 RPC 面，见 unsupported 区"
     ),
     ("gm", "gmtrade"): (
         "GM 只提供 order_volume/order_cancel 类型化端点；"
@@ -89,8 +93,26 @@ TYPED_ONLY_REASONS: Dict[Tuple[str, str], str] = {
 # 明确不支持、且不在白名单里的函数。它们不会出现在 /rpc/methods，
 # 但会出现在 /rpc/capabilities 的 unsupported 区，调用时返回 NOT_SUPPORTED。
 KNOWN_UNSUPPORTED: Dict[Tuple[str, str], Dict[str, str]] = {
+    # T2：xtdata 板块增删改 / 指数生成 / 重连移出通用 RPC 面
+    ("xtquant", "xtdata"): {
+        "create_sector_folder": "T2：板块目录改写为高危函数，已移出通用 RPC 面",
+        "create_sector": "T2：板块创建为高危函数，已移出通用 RPC 面",
+        "add_sector": "T2：板块成分改写为高危函数，已移出通用 RPC 面",
+        "remove_stock_from_sector": "T2：板块成分删除为高危函数，已移出通用 RPC 面",
+        "remove_sector": "T2：板块删除为高危函数，已移出通用 RPC 面",
+        "reset_sector": "T2：板块重置为高危函数，已移出通用 RPC 面",
+        "generate_index_data": "T2：本地数据写操作，已移出通用 RPC 面",
+        "reconnect": "T2：连接状态改写，已移出通用 RPC 面，由网关内部管理",
+    },
     ("xtquant", "xttrader"): {
-        "register_callback": "回调对象无法通过 JSON 传输；由网关内部注册",
+        "register_callback": "T2：回调对象无法通过 JSON 传输；由网关内部注册",
+        "create_trader": "T2：交易实例生命周期由网关内部管理，已移出通用 RPC 面",
+        "start": "T2：交易实例生命周期由网关内部管理，已移出通用 RPC 面",
+        "connect": "T2：连接状态改写由网关内部管理，已移出通用 RPC 面",
+        "stop": "T2：停止交易实例为高危函数，已移出通用 RPC 面",
+        "set_relaxed_response_order_enabled": "T2：set_* 配置改写已移出通用 RPC 面",
+        "set_token": "T2：凭据设置函数不得存在于通用 RPC 面",
+        "set_serv_addr": "T2：上游地址改写函数不得存在于通用 RPC 面",
         "export_data": "高危：可向服务器任意路径写文件，已从 RPC 面移除",
         "smt_negotiate_order_async": "SMT 协议交易未实现",
     },

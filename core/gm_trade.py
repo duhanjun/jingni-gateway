@@ -12,6 +12,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
 from core.executor import run_module_call
+from core.idempotency import lookup_order, record_order
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("gm.audit")
@@ -37,6 +38,8 @@ class GMNotLoggedInError(GMTradeError):
 
 
 class GMTradeService:
+    PROVIDER = "gm"  # T4：统一幂等表的 provider 维度
+
     def __init__(self, api, config):
         self._api = api
         self._config = config
@@ -96,6 +99,9 @@ class GMTradeService:
         price: float,
         position_effect: int = POSITION_EFFECT_OPEN,
         client_order_id: Optional[str] = None,
+        *,
+        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",       # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         if client_order_id:
             cached = self._get_cached(client_order_id)
@@ -152,8 +158,10 @@ class GMTradeService:
             self._cache_order(client_order_id, canonical)
 
         audit_logger.info(
-            "place_order symbol=%s side=%s volume=%s state=%s order_id=%s",
-            symbol, canonical["side"], volume, canonical["state"], canonical["order_id"],
+            "place_order key_id=%s ip=%s client_order_id=%s symbol=%s side=%s volume=%s "
+            "state=%s order_id=%s",
+            key_id, ip, client_order_id or "", symbol, canonical["side"], volume,
+            canonical["state"], canonical["order_id"],
         )
         return canonical
 
@@ -170,7 +178,10 @@ class GMTradeService:
                 return order
         return None
 
-    async def cancel_order(self, order_id: str, cl_ord_id: Optional[str] = None) -> Dict[str, Any]:
+    async def cancel_order(
+        self, order_id: str, cl_ord_id: Optional[str] = None, *,
+        key_id: str = "", ip: str = "",
+    ) -> Dict[str, Any]:
         # gmtrade.order_cancel 只接受 cl_ord_id。先按委托查询把 order_id /
         # 实际 cl_ord_id 统一解析成目标委托；不能把本地幂等键直接当券商
         # cl_ord_id 发送，否则 GM 可能返回“撤单成功”但委托仍挂着。
@@ -193,7 +204,10 @@ class GMTradeService:
                 break
 
         if target_order is None:
-            audit_logger.info("cancel_order target_not_found order_id=%s cl_ord_id=%s", order_id, cl_ord_id)
+            audit_logger.info(
+                "cancel_order key_id=%s ip=%s target_not_found order_id=%s cl_ord_id=%s",
+                key_id, ip, order_id, cl_ord_id,
+            )
             return {
                 "success": False,
                 "cancel_state": "failed",
@@ -243,9 +257,10 @@ class GMTradeService:
         success = request_success and confirmed
         waited_ms = round((time.monotonic() - started) * 1000, 1)
         audit_logger.info(
-            "cancel_order order_id=%s cl_ord_id=%s request_success=%s status=%s "
-            "confirmed=%s polls=%s",
-            target_order_id, target_cl_ord_id, request_success, status, confirmed, polls,
+            "cancel_order key_id=%s ip=%s order_id=%s cl_ord_id=%s request_success=%s "
+            "status=%s confirmed=%s polls=%s",
+            key_id, ip, target_order_id, target_cl_ord_id, request_success, status,
+            confirmed, polls,
         )
         return {
             "success": success,
@@ -308,15 +323,25 @@ class GMTradeService:
     def _get_cached(self, client_order_id: str) -> Optional[Dict[str, Any]]:
         with self._order_cache_lock:
             entry = self._order_cache.get(client_order_id)
-            if entry is None:
-                return None
-            if time.monotonic() - entry["ts"] > self._order_cache_ttl:
-                self._order_cache.pop(client_order_id, None)
-                return None
-            self._order_cache.move_to_end(client_order_id)
-            return entry["result"]
+            if entry is not None:
+                if time.monotonic() - entry["ts"] > self._order_cache_ttl:
+                    self._order_cache.pop(client_order_id, None)
+                else:
+                    self._order_cache.move_to_end(client_order_id)
+                    return entry["result"]
+
+        # T4：进程内缓存未命中时查统一 SQLite 幂等表（跨重启/跨进程）
+        persisted = lookup_order(self.PROVIDER, client_order_id)
+        if persisted is not None:
+            with self._order_cache_lock:
+                self._order_cache[client_order_id] = {
+                    "ts": time.monotonic(), "result": dict(persisted),
+                }
+        return persisted
 
     def _cache_order(self, client_order_id: str, result: Dict[str, Any]) -> None:
+        # T4：与 XtQuant / TDX 共用同一张表、同一唯一索引
+        record_order(self.PROVIDER, client_order_id, self._account, result)
         with self._order_cache_lock:
             self._order_cache[client_order_id] = {
                 "ts": time.monotonic(),

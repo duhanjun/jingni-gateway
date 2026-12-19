@@ -22,7 +22,8 @@ from core.capabilities import (
 )
 
 HEADERS = {"X-API-Key": config.API_KEY}
-WS_AUTH = f"?api_key={config.API_KEY}&client_id="
+# T1：WS 凭据走握手 Header（X-API-Key），URL 只带 client_id
+WS_AUTH = "?client_id="
 
 
 def _receive_until(ws, wanted_type: str):
@@ -113,7 +114,7 @@ def test_tdx_capability_has_sqlite_idempotency():
 def test_websocket_market_data_push_is_not_supported():
     client = TestClient(main_module.app)
 
-    with client.websocket_connect("/ws" + WS_AUTH + "boundary-md") as ws:
+    with client.websocket_connect("/ws" + WS_AUTH + "boundary-md", headers=HEADERS) as ws:
         assert ws.receive_json()["type"] == "connected"
         ws.send_json({"type": "subscribe_quote", "stock_code": "600000.SH"})
         message = _receive_until(ws, "error")
@@ -126,7 +127,7 @@ def test_websocket_market_data_push_is_not_supported():
 def test_websocket_whole_quote_is_not_supported():
     client = TestClient(main_module.app)
 
-    with client.websocket_connect("/ws" + WS_AUTH + "boundary-whole") as ws:
+    with client.websocket_connect("/ws" + WS_AUTH + "boundary-whole", headers=HEADERS) as ws:
         assert ws.receive_json()["type"] == "connected"
         ws.send_json({"type": "subscribe_whole_quote", "code_list": ["600000.SH"]})
         message = _receive_until(ws, "error")
@@ -138,7 +139,7 @@ def test_websocket_whole_quote_is_not_supported():
 def test_websocket_trade_event_is_not_supported():
     client = TestClient(main_module.app)
 
-    with client.websocket_connect("/ws" + WS_AUTH + "boundary-trade") as ws:
+    with client.websocket_connect("/ws" + WS_AUTH + "boundary-trade", headers=HEADERS) as ws:
         assert ws.receive_json()["type"] == "connected"
         ws.send_json({"type": "subscribe_trade_event", "provider": "xtquant"})
         message = _receive_until(ws, "error")
@@ -151,7 +152,7 @@ def test_websocket_trade_event_is_not_supported():
 def test_websocket_rpc_rejects_tdx_module():
     client = TestClient(main_module.app)
 
-    with client.websocket_connect("/ws" + WS_AUTH + "boundary-rpc") as ws:
+    with client.websocket_connect("/ws" + WS_AUTH + "boundary-rpc", headers=HEADERS) as ws:
         assert ws.receive_json()["type"] == "connected"
         ws.send_json({
             "type": "rpc_call",
@@ -234,11 +235,11 @@ def test_xtquant_export_data_is_not_declared():
 
 
 def test_root_exposes_boundaries():
+    # T7：未鉴权根端点收敛为聚合状态，不再暴露边界全景（信息泄露面）。
     client = TestClient(main_module.app)
     response = client.get("/")
 
     body = response.json()
-    assert body["boundaries"]["tdx_websocket_rpc"] is False
-    assert body["boundaries"]["tdx_transport"] == "http_only"
-    assert body["boundaries"]["trade_event_push"] is False
-    assert body["boundaries"]["multi_account"] is False
+    assert "boundaries" not in body
+    assert body["service"] == "quant-data-gateway"
+    assert set(body["providers"]["gm"]) == {"available"}

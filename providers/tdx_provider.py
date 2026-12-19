@@ -8,6 +8,9 @@ TdxQuant（通达信量化）数据源提供者。
 - 账户句柄缓存，句柄失效时显式重置。
 """
 
+import hashlib
+import importlib
+import importlib.util
 import logging
 import os
 import sys
@@ -77,25 +80,84 @@ class TdxProvider(BaseProvider):
         if self._available:
             return True
 
-        install_path = self._tdx_config.install_path
-        plugin_path = os.path.join(install_path, "PYPlugins", "user")
-        if not os.path.isdir(plugin_path):
-            logger.warning("tqcenter 插件目录不存在: %s", plugin_path)
+        # T6：不再 sys.path.append 外部目录后 import；改为显式 importlib 加载 +
+        # 目录归属/符号链接/权限/可选哈希校验。
+        plugin_path = self._validate_plugin_path()
+        if plugin_path is None:
             return False
-
-        if plugin_path not in sys.path:
-            sys.path.append(plugin_path)
 
         try:
-            from tqcenter import tq  # noqa: WPS433 - 运行时按安装目录加载
-        except Exception as exc:
-            logger.warning("tqcenter 加载失败: %s", exc)
+            self._tq = self._load_tqcenter(plugin_path)
+        except Exception as exc:  # noqa: BLE001 - 加载失败只记录类型，不外泄路径
+            logger.warning("tqcenter 加载失败: %s", type(exc).__name__)
             return False
 
-        self._tq = tq
         self._available = True
-        logger.info("tqcenter 模块加载成功: %s", plugin_path)
+        logger.info("tqcenter 模块加载成功")
         return True
+
+    def _validate_plugin_path(self):
+        """T6：插件目录必须在配置的安装目录内，且非符号链接、权限合规。"""
+        install = os.path.realpath(str(self._tdx_config.install_path))
+        expected = os.path.join(install, "PYPlugins", "user")
+        plugin_path = os.path.realpath(expected)
+        if os.path.abspath(expected) != plugin_path:
+            logger.warning("tqcenter 插件目录是符号链接/联结点，拒绝加载")
+            return None
+        if not os.path.isdir(plugin_path):
+            logger.warning("tqcenter 插件目录不存在")
+            return None
+        try:
+            contained = os.path.commonpath([install, plugin_path]) == install
+        except ValueError:
+            contained = False
+        if not contained:
+            logger.warning("tqcenter 插件目录逃逸出配置的安装目录，拒绝加载")
+            return None
+        try:
+            mode = os.stat(plugin_path).st_mode
+            # POSIX 下拒绝组/其他可写；Windows 权限模型不同，仅做上述归属/链接检查
+            if os.name == "posix" and (mode & 0o022):
+                logger.warning("tqcenter 插件目录组/其他可写，拒绝加载")
+                return None
+        except OSError:
+            return None
+        return plugin_path
+
+    @staticmethod
+    def _load_tqcenter(plugin_path):
+        """T6：显式 importlib 加载；无插件文件时只从已注册模块导入。"""
+        expected_sha = (os.getenv("JINGNI_TDX_TQCENTER_SHA256") or "").strip().lower()
+        candidates = (
+            (os.path.join(plugin_path, "tqcenter", "__init__.py"),
+             os.path.join(plugin_path, "tqcenter")),
+            (os.path.join(plugin_path, "tqcenter.py"), None),
+        )
+        for path, package_dir in candidates:
+            if not os.path.isfile(path):
+                continue
+            if expected_sha:
+                with open(path, "rb") as handle:
+                    digest = hashlib.sha256(handle.read()).hexdigest()
+                if digest != expected_sha:
+                    raise TdxUnavailableError("tqcenter 插件文件哈希不匹配")
+            if package_dir:
+                spec = importlib.util.spec_from_file_location(
+                    "jingni_tdx_tqcenter", path,
+                    submodule_search_locations=[package_dir],
+                )
+            else:
+                spec = importlib.util.spec_from_file_location(
+                    "jingni_tdx_tqcenter", path
+                )
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            return getattr(module, "tq", module)
+        # 没有随目录分发的插件文件时，只能使用已注册/已安装的 tqcenter，
+        # 绝不把外部目录加入 sys.path（避免 import 执行任意顶层代码）。
+        module = importlib.import_module("tqcenter")
+        return getattr(module, "tq", module)
 
     def ensure_initialized(self):
         """确保 tq.initialize 已执行，返回 tq 模块。"""
@@ -186,11 +248,6 @@ class TdxProvider(BaseProvider):
 
     def get_rpc_whitelist(self) -> Dict[str, List[str]]:
         return self._rpc_whitelist
-
-    def is_function_whitelisted(self, module: str, function: str) -> bool:
-        if module not in self._rpc_whitelist:
-            return False
-        return function in self._rpc_whitelist[module]
 
     def get_version(self) -> str:
         if not self._available:

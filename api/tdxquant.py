@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from api.deps import get_api_key
+from api.deps import KeyContext, dry_run_order_guard, get_api_key, get_trade_key
 from core.executor import API_MIN_TIMEOUT, normalize_timeout, run_module_call
 from core.capabilities import build_capability_snapshot, evaluate_rpc
 from core.rpc import InvalidRpcArguments, validate_kwargs
@@ -103,6 +103,8 @@ class TdxOrderRequest(BaseModel):
         pattern=r"^[A-Za-z0-9_.:-]+$",
         description="调用方幂等键；同一 key 在 10 分钟内只提交一次",
     )
+    # T1 dry-run 双开关（请求级）；另一半是 JINGNI_ENABLE_LIVE_TRADING=1
+    live: bool = Field(False, description="true 且环境开启实盘时才产生真实委托")
 
 
 class TdxCancelRequest(BaseModel):
@@ -110,8 +112,14 @@ class TdxCancelRequest(BaseModel):
     order_id: str = Field(..., min_length=1)
 
 
-def _error(message: str, code: str, status: int = 200) -> Dict[str, Any]:
-    return {"success": False, "error": message, "error_code": code}
+def _error(message: str, code: str) -> Dict[str, Any]:
+    """T9：统一 _error 契约，实现在 core.envelope.error_response。
+
+    业务失败沿用 HTTP 200 + error_code；删除误导性的 status 形参（P3-2）。
+    """
+    from core.envelope import error_response
+
+    return error_response(message, code, provider="tdxquant")
 
 
 def _tdx_sdk_error(result: Any) -> Optional[str]:
@@ -167,123 +175,66 @@ async def tdx_health(api_key: str = Depends(get_api_key)):
     return data
 
 
+def _tdx_adapter():
+    """T9：TDX provider adapter；执行骨架统一在 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import RpcAdapter
+
+    unavailable = "tdxquant 不可用：请确认终端已启动、tqcenter 路径与配置正确"
+
+    def _get_ref(mod):
+        provider = get_tdx_provider()
+        if not provider.is_available:
+            raise TdxUnavailableError(unavailable)
+        return provider.get_module_reference(mod)
+
+    def _probe(mod, ref):
+        return _tdx_capability_probe(get_tdx_provider())
+
+    def _redirect(mod):
+        # 交易模块走类型化 /trade/*；其余非 tdxdata 模块一律拒绝通用 RPC
+        if mod == "tdxdata":
+            return None
+        if mod == "tdxtrade":
+            return "USE_TRADE_ENDPOINT"
+        status, _ = evaluate_rpc("tdxquant", mod, "")
+        return "NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED"
+
+    def _wrap_invoke(func, call_args, call_kwargs):
+        # tq.initialize 必须留在 tdxquant 串行执行器里
+        def _invoke():
+            get_tdx_provider().ensure_initialized()
+            return func(*call_args, **call_kwargs)
+        return _invoke, (), {}
+
+    return RpcAdapter(
+        provider_name="tdxquant",
+        runner=run_module_call,  # T9：保留路由层执行器注入能力
+        get_mod_ref=_get_ref,
+        probe=_probe,
+        extra_validators=(validate_tdx_data_arguments,),
+        invoke_wrapper=_wrap_invoke,
+        sdk_error_decoder=_tdx_sdk_error,
+        unavailable_message=unavailable,
+        unavailable_code="TDX_UNAVAILABLE",
+        sdk_error_code="TDX_ERROR",
+        trade_module_redirect=_redirect,
+        api_min_timeout=True,
+        default_lane="data",
+    )
+
+
 @router.post("/rpc/execute")
 async def execute_tdx_rpc(
     request: RpcExecuteRequest,
     api_key: str = Depends(get_api_key),
 ):
-    start_time = datetime.now()
+    """T9：TDX 数据 RPC；四套重复骨架已收敛到 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import dispatch_rpc
 
-    if request.module != "tdxdata":
-        status, reason = evaluate_rpc(
-            "tdxquant", request.module, request.function
-        )
-        if request.module == "tdxtrade":
-            error_code = "USE_TRADE_ENDPOINT"
-        else:
-            error_code = (
-                "NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED"
-            )
-        return {
-            "success": False,
-            "error": reason or "交易接口请使用 /api/v1/tdxquant/trade/*",
-            "error_code": error_code,
-            "support_status": status,
-            "module": request.module,
-            "function": request.function,
-        }
-
-    provider = get_tdx_provider()
-    if not provider.is_available:
-        return {
-            "success": False,
-            "error": "tdxquant 不可用：请确认终端已启动、tqcenter 路径与配置正确",
-            "error_code": "TDX_UNAVAILABLE",
-            "module": request.module,
-            "function": request.function,
-        }
-
-    status, reason = evaluate_rpc(
-        "tdxquant",
-        request.module,
-        request.function,
-        probe=_tdx_capability_probe(provider),
+    return await dispatch_rpc(
+        _tdx_adapter(), request.module, request.function,
+        request.args, request.kwargs, request.timeout or 30,
     )
-    if status != "supported":
-        return {
-            "success": False,
-            "error": reason or f"函数 {request.module}.{request.function} 不支持",
-            "error_code": (
-                "NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED"
-            ),
-            "support_status": status,
-            "module": request.module,
-            "function": request.function,
-        }
-
-    try:
-        module_ref = provider.get_module_reference(request.module)
-        func = getattr(module_ref, request.function, None)
-        if func is None or not callable(func):
-            return {
-                "success": False,
-                "error": f"函数 {request.module}.{request.function} 在当前运行时未提供",
-                "error_code": "NOT_SUPPORTED",
-                "support_status": "runtime_missing",
-                "module": request.module,
-                "function": request.function,
-            }
-
-        kwargs = dict(request.kwargs)
-        args = tuple(request.args)
-        validate_tdx_data_arguments(request.function, kwargs, args)
-        validate_kwargs(func, kwargs, request.args)
-        timeout = normalize_timeout(request.timeout or 30, minimum=API_MIN_TIMEOUT)
-
-        def _invoke():
-            # tq.initialize 是阻塞调用，必须留在 tdxquant 串行执行器里
-            provider.ensure_initialized()
-            return func(*args, **kwargs)
-
-        result = await run_module_call(
-            "tdxquant", _invoke, (), {}, timeout=timeout
-        )
-        elapsed = (datetime.now() - start_time).total_seconds()
-        sdk_error = _tdx_sdk_error(result)
-        if sdk_error:
-            return {
-                "success": False,
-                "error": sdk_error,
-                "error_code": "TDX_ERROR",
-                "module": request.module,
-                "function": request.function,
-                "elapsed": elapsed,
-            }
-        return {
-            "success": True,
-            "data": serialize_data(result),
-            "module": request.module,
-            "function": request.function,
-            "elapsed": elapsed,
-        }
-    except InvalidRpcArguments as exc:
-        return {
-            "success": False,
-            "error": str(exc),
-            "error_code": exc.error_code,
-            "unknown_params": exc.unknown,
-            "missing_params": exc.missing,
-        }
-    except TimeoutError as exc:
-        return {
-            "success": False,
-            "error": f"执行超时: {exc}",
-            "error_code": "TIMEOUT",
-        }
-    except TdxUnavailableError as exc:
-        return {"success": False, "error": str(exc), "error_code": "TDX_UNAVAILABLE"}
-    except TdxError as exc:
-        return {"success": False, "error": str(exc), "error_code": "TDX_ERROR"}
 
 
 @router.get("/rpc/whitelist")
@@ -324,10 +275,15 @@ async def tdx_methods(api_key: str = Depends(get_api_key)):
 @router.post("/trade/order")
 async def place_order(
     request: TdxOrderRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     if request.price_type == 0 and request.price <= 0:
         return _error("限价单 price 必须大于 0", "INVALID_ARGUMENT")
+
+    # T1：dry-run 下直接返回，绝不调用交易服务（无委托产生）
+    dry_run = dry_run_order_guard(request.live, trade_ctx, request.client_order_id)
+    if dry_run is not None:
+        return dry_run
 
     service = get_tdx_trade_service()
     try:
@@ -339,6 +295,8 @@ async def place_order(
             price=request.price,
             notify=request.notify,
             client_order_id=request.client_order_id,
+            key_id=trade_ctx.key_id,
+            ip=trade_ctx.ip,
         )
         return {"success": result.get("success", False), "data": result}
     except TdxConfigError as exc:
@@ -348,7 +306,7 @@ async def place_order(
     except TdxNotLoggedInError as exc:
         return _error(str(exc), "TDX_NOT_LOGGED_IN")
     except TimeoutError as exc:
-        return _error(f"下单超时: {exc}", "TIMEOUT")
+        return _error(f"下单超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except TdxError as exc:
         return _error(str(exc), "TDX_ERROR")
 
@@ -356,13 +314,15 @@ async def place_order(
 @router.post("/trade/cancel")
 async def cancel_order(
     request: TdxCancelRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     service = get_tdx_trade_service()
     try:
         result = await service.cancel_order(
             stock_code=request.stock_code,
             order_id=request.order_id,
+            key_id=trade_ctx.key_id,
+            ip=trade_ctx.ip,
         )
         return {"success": result.get("success", False), "data": result}
     except TdxConfigError as exc:
@@ -372,13 +332,13 @@ async def cancel_order(
     except TdxNotLoggedInError as exc:
         return _error(str(exc), "TDX_NOT_LOGGED_IN")
     except TimeoutError as exc:
-        return _error(f"撤单对账超时: {exc}", "TIMEOUT")
+        return _error(f"撤单对账超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except TdxError as exc:
         return _error(str(exc), "TDX_ERROR")
 
 
 @router.get("/trade/orders")
-async def query_orders(api_key: str = Depends(get_api_key)):
+async def query_orders(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_tdx_trade_service()
     try:
         return {"success": True, "data": await service.query_orders()}
@@ -389,7 +349,7 @@ async def query_orders(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/asset")
-async def query_asset(api_key: str = Depends(get_api_key)):
+async def query_asset(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_tdx_trade_service()
     try:
         return {"success": True, "data": await service.query_asset()}
@@ -400,7 +360,7 @@ async def query_asset(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/positions")
-async def query_positions(api_key: str = Depends(get_api_key)):
+async def query_positions(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_tdx_trade_service()
     try:
         return {"success": True, "data": await service.query_positions()}

@@ -27,8 +27,9 @@ import pandas as pd
 
 from models.common import RpcExecuteRequest, SymbolConvertRequest
 from providers.base import serialize_data
-from api.deps import get_api_key
-from core.executor import API_MIN_TIMEOUT, normalize_timeout, run_module_call
+from api.deps import KeyContext, dry_run_order_guard, get_api_key, get_trade_key
+from core.executor import API_MIN_TIMEOUT, ExecutorQueueFull, normalize_timeout, run_module_call
+from core.jobs import lane_for_function
 from core.capabilities import build_capability_snapshot, evaluate_rpc
 from core.gm_trade import GMConfigError, GMNotLoggedInError, GMTradeError, GMTradeService
 
@@ -118,6 +119,8 @@ class GMOrderRequest(BaseModel):
         max_length=64,
         pattern=r"^[A-Za-z0-9_.:-]+$",
     )
+    # T1 dry-run 双开关（请求级）；另一半是 JINGNI_ENABLE_LIVE_TRADING=1
+    live: bool = Field(False, description="true 且环境开启实盘时才产生真实委托")
 
 
 class GMCancelRequest(BaseModel):
@@ -126,7 +129,10 @@ class GMCancelRequest(BaseModel):
 
 
 def _trade_error(message: str, code: str) -> Dict[str, Any]:
-    return {"success": False, "error": message, "error_code": code}
+    """T9：统一错误契约，实现在 core.envelope.error_response（带 request_id）。"""
+    from core.envelope import error_response
+
+    return error_response(message, code, provider="gm")
 
 
 @router.get("/")
@@ -143,7 +149,6 @@ async def gm_root():
         "version": "2.0.0",
         "status": "running",
         "available": provider.is_available,
-        "token_set": provider._token_set if provider.is_available else False
     }
 
 
@@ -157,13 +162,11 @@ async def get_gm_status():
     """
     try:
         provider = get_gm_provider()
-        return {
-            "available": provider.is_available,
-            "token_set": provider._token_set if provider.is_available else False,
-            "version": provider.get_version() if provider.is_available else "未知"
-        }
+        return {"available": provider.is_available, "status": "running"}
     except Exception as e:
-        return {"available": False, "error": str(e)}
+        # T7：不回吐 str(e)，只回稳定错误码
+        logger.error("获取 GM 状态失败: %s", type(e).__name__)
+        return {"available": False, "status": "degraded", "error_code": "GM_STATUS_FAILED"}
 
 
 @router.get("/health")
@@ -176,12 +179,10 @@ async def health_check():
     """
     provider = get_gm_provider()
     ready = provider.is_available and provider.token_configured
+    # T7：未鉴权只回聚合状态，不回 token/account/gmtrade 配置明细
     return {
         "status": "healthy" if ready else "degraded",
         "gm_available": provider.is_available,
-        "token_configured": provider.token_configured,
-        "account_configured": provider.account_configured,
-        "gmtrade_available": provider.gmtrade_available,
     }
 
 
@@ -263,8 +264,8 @@ async def get_rpc_methods(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"获取 GM RPC 方法失败: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("获取 GM RPC 方法失败: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="GM RPC 方法查询失败")
 
 
 @router.get("/rpc/whitelist")
@@ -372,6 +373,35 @@ def _normalize_gm_kwargs(module: str, function: str, kwargs: Dict[str, Any]) -> 
     return normalized
 
 
+def _gm_adapter():
+    """T9：GM provider adapter；执行骨架统一在 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import RpcAdapter
+
+    def _get_ref(mod):
+        provider = get_gm_provider()
+        if not provider.is_available:
+            raise RuntimeError("GM 服务不可用")
+        return provider.get_module_reference(mod)
+
+    def _build(mod, fn, call_args, call_kwargs, func):
+        return func, call_args, call_kwargs, (
+            lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")
+        )
+
+    return RpcAdapter(
+        provider_name="gm",
+        runner=run_module_call,  # T9：保留路由层执行器注入能力
+        get_mod_ref=_get_ref,
+        normalize_kwargs=_normalize_gm_kwargs,
+        build_call=_build,
+        unavailable_message="GM 服务不可用",
+        unavailable_code="NOT_SUPPORTED",
+        sdk_error_code="GM_SDK_ERROR",
+        api_min_timeout=True,
+        default_lane="data",
+    )
+
+
 async def _execute_gm_rpc_call(
     module: str,
     function: str,
@@ -379,146 +409,24 @@ async def _execute_gm_rpc_call(
     kwargs: dict,
     timeout: int = 30
 ) -> dict:
-    """
-    执行 GM RPC 调用。
-    
-    参数：
-        module: 模块名称
-        function: 函数名称
-        args: 位置参数
-        kwargs: 关键字参数
-        timeout: 超时时间（秒）
-    
-    返回：
-        包含执行结果的字典
-    """
-    start_time = datetime.now()
+    """T9：兼容别名；原重复实现已收敛到 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import dispatch_rpc
 
-    try:
-        timeout = normalize_timeout(timeout, minimum=API_MIN_TIMEOUT)
-    except ValueError as exc:
-        return {
-            "success": False,
-            "error": str(exc),
-            "error_code": "INVALID_ARGUMENT",
-            "module": module,
-            "function": function,
-        }
-
-    try:
-        provider = get_gm_provider()
-
-        if not provider.is_available:
-            return {
-                "success": False,
-                "error": "GM 服务不可用",
-                "module": module,
-                "function": function
-            }
-
-        mod_ref = provider.get_module_reference(module)
-        probe = None
-        if mod_ref is not None:
-            probe = lambda fn: callable(getattr(mod_ref, fn, None))
-
-        status, reason = evaluate_rpc("gm", module, function, probe=probe)
-        if status != "supported":
-            return {
-                "success": False,
-                "error": reason or f"函数 {module}.{function} 不支持",
-                "error_code": (
-                    "NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED"
-                ),
-                "support_status": status,
-                "module": module,
-                "function": function
-            }
-
-        if mod_ref is None:
-            return {
-                "success": False,
-                "error": f"模块 {module} 当前不可用",
-                "error_code": "NOT_SUPPORTED",
-                "support_status": "runtime_missing",
-                "module": module,
-                "function": function
-            }
-
-        func = getattr(mod_ref, function, None)
-        if func is None:
-            return {
-                "success": False,
-                "error": f"函数 {module}.{function} 在当前运行时未提供",
-                "error_code": "NOT_SUPPORTED",
-                "support_status": "runtime_missing",
-                "module": module,
-                "function": function
-            }
-
-        if not callable(func):
-            return {
-                "success": False,
-                "error": f"{module}.{function} 不可调用",
-                "module": module,
-                "function": function
-            }
-
-        logger.info(f"GM RPC 调用: {module}.{function}")
-        logger.debug(f"  args={args}, kwargs={kwargs}")
-
-        normalized_kwargs = _normalize_gm_kwargs(module, function, kwargs)
-        logger.debug(f"  normalized_kwargs={normalized_kwargs}")
-
-        result = await run_module_call(
-            module, func, args, normalized_kwargs, timeout=timeout,
-            lane="trade" if module == "gmtrade" else "data",
-        )
-
-        serialized_result = serialize_data(result)
-
-        execution_time = (datetime.now() - start_time).total_seconds() * 1000
-
-        logger.info(f"GM RPC 成功: {module}.{function}, 耗时: {execution_time:.2f}ms")
-
-        return {
-            "success": True,
-            "provider": "gm",
-            "data": serialized_result,
-            "module": module,
-            "function": function,
-            "execution_time_ms": execution_time
-        }
-
-    except TimeoutError as e:
-        logger.error(f"GM RPC 超时: {module}.{function}")
-        return {
-            "success": False,
-            "error": str(e),
-            "error_code": "TIMEOUT",
-            "module": module,
-            "function": function,
-            "execution_time_ms": (datetime.now() - start_time).total_seconds() * 1000
-        }
-    except Exception as e:
-        logger.error(f"GM RPC 失败: {module}.{function}, 错误: {e}")
-        return {
-            "success": False,
-            "error": f"{type(e).__name__}: {e}",
-            "error_code": "GM_SDK_ERROR",
-            "exception_type": type(e).__name__,
-            "module": module,
-            "function": function,
-            "execution_time_ms": (datetime.now() - start_time).total_seconds() * 1000
-        }
+    return await dispatch_rpc(_gm_adapter(), module, function, args, kwargs, timeout)
 
 
 @router.post("/trade/order")
 async def gm_place_order(
     request: GMOrderRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     if request.order_type == 0 and request.price <= 0:
         return _trade_error("限价单 price 必须大于 0", "INVALID_ARGUMENT")
+
+    # T1：dry-run 下直接返回，绝不调用交易服务（无委托产生）
+    dry_run = dry_run_order_guard(request.live, trade_ctx, request.client_order_id)
+    if dry_run is not None:
+        return dry_run
 
     service = get_gm_trade_service()
     try:
@@ -530,12 +438,14 @@ async def gm_place_order(
             price=request.price,
             position_effect=request.position_effect,
             client_order_id=request.client_order_id,
+            key_id=trade_ctx.key_id,
+            ip=trade_ctx.ip,
         )
         return {"success": result.get("success", False), "data": result}
     except GMConfigError as exc:
         return _trade_error(str(exc), "GM_CONFIG")
     except TimeoutError as exc:
-        return _trade_error(f"下单超时: {exc}", "TIMEOUT")
+        return _trade_error(f"下单超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except GMTradeError as exc:
         return _trade_error(str(exc), "GM_TRADE")
 
@@ -543,7 +453,7 @@ async def gm_place_order(
 @router.post("/trade/cancel")
 async def gm_cancel_order(
     request: GMCancelRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     if not request.cl_ord_id and not request.order_id:
         return _trade_error("撤单需要 order_id 或 cl_ord_id", "INVALID_ARGUMENT")
@@ -552,18 +462,20 @@ async def gm_cancel_order(
         result = await service.cancel_order(
             request.order_id or request.cl_ord_id,
             cl_ord_id=request.cl_ord_id,
+            key_id=trade_ctx.key_id,
+            ip=trade_ctx.ip,
         )
         return {"success": result.get("success", False), "data": result}
     except GMConfigError as exc:
         return _trade_error(str(exc), "GM_CONFIG")
     except TimeoutError as exc:
-        return _trade_error(f"撤单超时: {exc}", "TIMEOUT")
+        return _trade_error(f"撤单超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except GMTradeError as exc:
         return _trade_error(str(exc), "GM_TRADE")
 
 
 @router.get("/trade/orders")
-async def gm_query_orders(api_key: str = Depends(get_api_key)):
+async def gm_query_orders(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_gm_trade_service()
     try:
         return {"success": True, "data": await service.query_orders()}
@@ -572,7 +484,7 @@ async def gm_query_orders(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/asset")
-async def gm_query_asset(api_key: str = Depends(get_api_key)):
+async def gm_query_asset(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_gm_trade_service()
     try:
         return {"success": True, "data": await service.query_asset()}
@@ -583,7 +495,7 @@ async def gm_query_asset(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/positions")
-async def gm_query_positions(api_key: str = Depends(get_api_key)):
+async def gm_query_positions(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_gm_trade_service()
     try:
         return {"success": True, "data": await service.query_positions()}

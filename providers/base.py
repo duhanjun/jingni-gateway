@@ -21,6 +21,17 @@ import math
 
 logger = logging.getLogger(__name__)
 
+# T7：反射式序列化不得外泄凭据类字段（P2-2 的意外字段泄露面）
+_SENSITIVE_ATTR_PARTS = (
+    "token", "secret", "password", "passwd", "api_key", "apikey",
+    "credential", "private_key",
+)
+
+
+def _is_sensitive_attr(name: str) -> bool:
+    lowered = str(name).lower()
+    return any(part in lowered for part in _SENSITIVE_ATTR_PARTS)
+
 
 class BaseProvider(ABC):
     """
@@ -156,7 +167,10 @@ def serialize_data(data: Any) -> Any:
     if hasattr(data, '__class__') and not isinstance(data, (dict, list, str, int, float, bool)):
         attrs = {}
         for attr in dir(data):
-            if not attr.startswith('_') and not callable(getattr(data, attr, None)):
+            # T7：跳过私有/可调用/凭据类属性，收敛反射面
+            if attr.startswith('_') or _is_sensitive_attr(attr):
+                continue
+            if not callable(getattr(data, attr, None)):
                 try:
                     value = getattr(data, attr)
                     if not callable(value):
@@ -171,7 +185,9 @@ def serialize_data(data: Any) -> Any:
             }
     
     if hasattr(data, '__dict__'):
-        return {k: serialize_data(v) for k, v in data.__dict__.items()}
+        # T7：__dict__ 回落同样过滤凭据类键
+        return {k: serialize_data(v) for k, v in data.__dict__.items()
+                if not _is_sensitive_attr(k)}
     
     try:
         return str(data)

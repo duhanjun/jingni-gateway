@@ -23,8 +23,9 @@ import logging
 
 from models.common import RpcExecuteRequest, SymbolConvertRequest
 from providers.base import serialize_data
-from api.deps import get_api_key
-from core.executor import API_MIN_TIMEOUT, normalize_timeout, run_module_call
+from api.deps import KeyContext, dry_run_order_guard, get_api_key, get_trade_key
+from core.executor import API_MIN_TIMEOUT, ExecutorQueueFull, normalize_timeout, run_module_call
+from core.jobs import lane_for_function
 from core.capabilities import build_capability_snapshot, evaluate_rpc
 from core.rpc import InvalidRpcArguments, validate_kwargs
 from core.xt_trade import XtConfigError, XtTradeError, XtTradeService
@@ -123,6 +124,8 @@ class XtOrderRequest(BaseModel):
         max_length=64,
         pattern=r"^[A-Za-z0-9_.:-]+$",
     )
+    # T1 dry-run 双开关（请求级）；另一半是 JINGNI_ENABLE_LIVE_TRADING=1
+    live: bool = Field(False, description="true 且环境开启实盘时才产生真实委托")
 
 
 class XtCancelRequest(BaseModel):
@@ -130,25 +133,59 @@ class XtCancelRequest(BaseModel):
 
 
 def _trade_error(message: str, code: str) -> Dict[str, Any]:
-    return {"success": False, "error": message, "error_code": code}
+    """T9：统一错误契约，实现在 core.envelope.error_response（带 request_id）。"""
+    from core.envelope import error_response
+
+    return error_response(message, code, provider="xtquant")
 
 
-class XtQuantRpcExecuteRequest(BaseModel):
+class XtQuantRpcExecuteRequest(RpcExecuteRequest):
+    """T9：复用 models.common.RpcExecuteRequest，仅覆盖 timeout 可空语义。
+
+    不传 timeout 时回退到路由的 query 参数；其余字段不再重复定义（P2-6）。
     """
-    XtQuant RPC 执行请求模型。
-
-    属性：
-        module: 模块名称 (xtdata, xttrader)
-        function: 函数名称
-        args: 位置参数（与 kwargs 互补，兼容只接受位置参数的 SDK 函数）
-        kwargs: 函数参数字典
-        timeout: 执行超时（秒），1–600；不传时回退到 query 参数
-    """
-    module: str
-    function: str
-    args: List[Any] = []
-    kwargs: Dict[str, Any] = {}
     timeout: Optional[int] = Field(None, ge=1, le=600)
+
+
+def _xt_adapter():
+    """T9：XtQuant provider adapter；执行骨架统一在 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import RpcAdapter
+
+    def _get_ref(mod):
+        provider = get_xtquant_provider()
+        if not provider.is_available:
+            raise RuntimeError("XtQuant 服务不可用")
+        return provider.get_module_reference(mod)
+
+    def _probe(mod, ref):
+        return _xtquant_capability_probe(get_xtquant_provider(), mod)
+
+    def _build(mod, fn, call_args, call_kwargs, func):
+        if mod == "xttrader":
+            from core.rpc import execute_xttrader_method
+
+            return (
+                execute_xttrader_method,
+                (fn, list(call_args), call_kwargs),
+                {},
+                "trade",
+            )
+        return func, call_args, call_kwargs, (
+            lane_for_function(mod, fn) or "data"
+        )
+
+    return RpcAdapter(
+        provider_name="xtquant",
+        runner=run_module_call,  # T9：保留路由层执行器注入能力
+        get_mod_ref=_get_ref,
+        probe=_probe,
+        build_call=_build,
+        unavailable_message="XtQuant 服务不可用",
+        unavailable_code="NOT_SUPPORTED",
+        sdk_error_code="QMT_RPC_ERROR",
+        api_min_timeout=True,
+        default_lane="data",
+    )
 
 
 async def _execute_xtquant_rpc_call(
@@ -158,141 +195,10 @@ async def _execute_xtquant_rpc_call(
     kwargs: dict,
     timeout: int = 30
 ) -> dict:
-    """
-    执行 XtQuant RPC 调用。
-    
-    参数：
-        module: 模块名称
-        function: 函数名称
-        args: 位置参数
-        kwargs: 函数参数
-        timeout: 超时时间（秒）
-    
-    返回：
-        包含执行结果的字典
-    """
-    start_time = datetime.now()
+    """T9：兼容别名；原重复实现已收敛到 core.rpc_dispatch.dispatch_rpc。"""
+    from core.rpc_dispatch import dispatch_rpc
 
-    try:
-        timeout = normalize_timeout(timeout, minimum=API_MIN_TIMEOUT)
-    except ValueError as exc:
-        return {"success": False, "error": str(exc), "error_code": "INVALID_ARGUMENT"}
-
-    provider = get_xtquant_provider()
-
-    if not provider.is_available:
-        return {
-            "success": False,
-            "error": "XtQuant 服务不可用",
-            "module": module,
-            "function": function
-        }
-
-    status, reason = evaluate_rpc(
-        "xtquant",
-        module,
-        function,
-        probe=_xtquant_capability_probe(provider, module),
-    )
-    if status != "supported":
-        return {
-            "success": False,
-            "error": reason or f"函数 {module}.{function} 不支持",
-            "error_code": (
-                "NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED"
-            ),
-            "support_status": status,
-            "module": module,
-            "function": function,
-        }
-
-    if module == "xttrader":
-        from core.rpc import execute_xttrader_method
-        result = await run_module_call(
-            "xttrader",
-            execute_xttrader_method,
-            (function, list(args), kwargs),
-            timeout=timeout,
-            lane="trade",
-        )
-        elapsed = (datetime.now() - start_time).total_seconds()
-        result["module"] = module
-        result["function"] = function
-        result["elapsed"] = elapsed
-        if result.get("success"):
-            logger.info(f"XtQuant RPC 成功: {module}.{function}, 耗时: {elapsed:.2f}s")
-        return result
-
-    mod_ref = provider.get_module_reference(module)
-    if mod_ref is None:
-        return {
-            "success": False,
-            "error": f"不支持的模块: {module}。支持的模块: xtdata, xttrader",
-            "module": module,
-            "function": function
-        }
-
-    func = getattr(mod_ref, function, None)
-    if func is None:
-        return {
-            "success": False,
-            "error": f"函数 {module}.{function} 在当前运行时未提供",
-            "error_code": "NOT_SUPPORTED",
-            "support_status": "runtime_missing",
-            "module": module,
-            "function": function
-        }
-
-    try:
-        validate_kwargs(func, kwargs, args)
-        result = await run_module_call(
-            module, func, tuple(args), kwargs, timeout=timeout
-        )
-
-        elapsed = (datetime.now() - start_time).total_seconds()
-        logger.info(f"XtQuant RPC 成功: {module}.{function}, 耗时: {elapsed:.2f}s")
-
-        return {
-            "success": True,
-            "data": serialize_data(result),
-            "module": module,
-            "function": function,
-            "elapsed": elapsed
-        }
-
-    except InvalidRpcArguments as e:
-        elapsed = (datetime.now() - start_time).total_seconds()
-        logger.warning(f"XtQuant RPC 参数非法: {module}.{function}, {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "error_code": e.error_code,
-            "unknown_params": e.unknown,
-            "missing_params": e.missing,
-            "module": module,
-            "function": function,
-            "elapsed": elapsed
-        }
-    except TimeoutError:
-        elapsed = (datetime.now() - start_time).total_seconds()
-        logger.error(f"XtQuant RPC 超时: {module}.{function}")
-        return {
-            "success": False,
-            "error": f"执行超时 ({timeout}s)",
-            "module": module,
-            "function": function,
-            "elapsed": elapsed
-        }
-    except Exception as e:
-        elapsed = (datetime.now() - start_time).total_seconds()
-        logger.error(f"XtQuant RPC 失败: {module}.{function}, 错误: {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "module": module,
-            "function": function,
-            "elapsed": elapsed
-        }
+    return await dispatch_rpc(_xt_adapter(), module, function, args, kwargs, timeout)
 
 
 @router.get("/health")
@@ -415,10 +321,15 @@ async def convert_symbols(
 @router.post("/trade/order")
 async def xt_place_order(
     request: XtOrderRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     if request.price_type == 0 and request.price <= 0:
         return _trade_error("限价单 price 必须大于 0", "INVALID_ARGUMENT")
+
+    # T1：dry-run 下直接返回，绝不调用交易服务（无委托产生）
+    dry_run = dry_run_order_guard(request.live, trade_ctx, request.client_order_id)
+    if dry_run is not None:
+        return dry_run
 
     service = get_xt_trade_service()
     try:
@@ -429,12 +340,14 @@ async def xt_place_order(
             price_type=request.price_type,
             price=request.price,
             client_order_id=request.client_order_id,
+            key_id=trade_ctx.key_id,
+            ip=trade_ctx.ip,
         )
         return {"success": result.get("success", False), "data": result}
     except XtConfigError as exc:
         return _trade_error(str(exc), "QMT_CONFIG")
     except TimeoutError as exc:
-        return _trade_error(f"下单超时: {exc}", "TIMEOUT")
+        return _trade_error(f"下单超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except XtTradeError as exc:
         return _trade_error(str(exc), "QMT_TRADE")
 
@@ -442,22 +355,24 @@ async def xt_place_order(
 @router.post("/trade/cancel")
 async def xt_cancel_order(
     request: XtCancelRequest,
-    api_key: str = Depends(get_api_key),
+    trade_ctx: KeyContext = Depends(get_trade_key),
 ):
     service = get_xt_trade_service()
     try:
-        result = await service.cancel_order(request.order_id)
+        result = await service.cancel_order(
+            request.order_id, key_id=trade_ctx.key_id, ip=trade_ctx.ip
+        )
         return {"success": result.get("success", False), "data": result}
     except XtConfigError as exc:
         return _trade_error(str(exc), "QMT_CONFIG")
     except TimeoutError as exc:
-        return _trade_error(f"撤单超时: {exc}", "TIMEOUT")
+        return _trade_error(f"撤单超时: {exc}", "TIMEOUT_MAYBE_EXECUTED")
     except XtTradeError as exc:
         return _trade_error(str(exc), "QMT_TRADE")
 
 
 @router.get("/trade/orders")
-async def xt_query_orders(api_key: str = Depends(get_api_key)):
+async def xt_query_orders(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_xt_trade_service()
     try:
         return {"success": True, "data": await service.query_orders()}
@@ -466,7 +381,7 @@ async def xt_query_orders(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/asset")
-async def xt_query_asset(api_key: str = Depends(get_api_key)):
+async def xt_query_asset(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_xt_trade_service()
     try:
         return {"success": True, "data": await service.query_asset()}
@@ -475,7 +390,7 @@ async def xt_query_asset(api_key: str = Depends(get_api_key)):
 
 
 @router.get("/trade/positions")
-async def xt_query_positions(api_key: str = Depends(get_api_key)):
+async def xt_query_positions(trade_ctx: KeyContext = Depends(get_trade_key)):
     service = get_xt_trade_service()
     try:
         return {"success": True, "data": await service.query_positions()}

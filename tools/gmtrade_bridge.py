@@ -8,6 +8,7 @@ gmtrade 外部交易 sidecar。
 
 import json
 import os
+import re
 import sys
 
 # gmtrade 的日志可能写到 stdout；把 import 阶段的 stdout 重定向到 stderr，避免污染协议
@@ -95,6 +96,22 @@ def _build_order(params):
     }
 
 
+def _validate_endpoint(endpoint):
+    """T6：sidecar 侧同样执行 host:port 严格格式 + 主机白名单校验。"""
+    text = (endpoint or "").strip()
+    match = re.fullmatch(r"([A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?):(\d{1,5})", text)
+    if not match or not (1 <= int(match.group(3)) <= 65535):
+        return None
+    allowed = {
+        item.strip() for item in
+        os.getenv("JINGNI_GMTRADE_ENDPOINT_ALLOWED_HOSTS", "api.myquant.cn").split(",")
+        if item.strip()
+    }
+    if match.group(1) not in allowed:
+        return None
+    return f"{match.group(1)}:{int(match.group(3))}"
+
+
 def main():
     token = os.getenv("JINGNI_GM_TOKEN", "")
     account_id = os.getenv("JINGNI_GM_ACCOUNT_ID", "")
@@ -102,6 +119,12 @@ def main():
 
     if not token or not account_id:
         _response(None, False, error="JINGNI_GM_TOKEN / JINGNI_GM_ACCOUNT_ID 未配置")
+        return 1
+
+    # T6：非法上游端点在 set_endpoint 之前即失败，不把交易流量导向非预期主机
+    endpoint = _validate_endpoint(endpoint)
+    if endpoint is None:
+        _response(None, False, error="JINGNI_GMTRADE_ENDPOINT 非法或主机不在允许清单内")
         return 1
 
     try:

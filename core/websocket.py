@@ -19,8 +19,10 @@ WebSocket 连接管理模块。
 import asyncio
 import hmac
 import logging
+import time
+from collections import deque
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Set
 
 from fastapi import WebSocket
 
@@ -56,8 +58,20 @@ class ConnectionManager:
         self._last_heartbeat: Dict[str, datetime] = {}
         self._client_metadata: Dict[str, dict] = {}
         self._reconnect_tokens: Dict[str, str] = {}
+        # T5：每连接入站帧时间戳、出站队列上限、后台任务引用
+        self._frame_times: Dict[str, Deque[float]] = {}
+        self._dispatcher_tasks: Dict[str, Set[asyncio.Task]] = {}
         self._max_connections = max(1, int(max_connections))
         self._heartbeat_interval = max(1.0, float(heartbeat_interval))
+
+    @staticmethod
+    def _t5_config():
+        from config import config
+
+        return config
+
+    def _queue_maxsize(self) -> int:
+        return max(1, int(getattr(self._t5_config(), "WS_QUEUE_MAXSIZE", 256)))
 
     async def connect(
         self,
@@ -104,7 +118,10 @@ class ConnectionManager:
             await websocket.accept()
 
             self._active_connections[client_id] = websocket
-            self._message_queues[client_id] = asyncio.Queue()
+            # T5：出站队列有界，避免行情回调高频场景无限增内存
+            self._message_queues[client_id] = asyncio.Queue(maxsize=self._queue_maxsize())
+            self._frame_times[client_id] = deque()
+            self._dispatcher_tasks[client_id] = set()
             self._subscriptions[client_id] = {}
             self._last_heartbeat[client_id] = datetime.now()
             self._client_metadata[client_id] = {
@@ -146,6 +163,10 @@ class ConnectionManager:
         if client_id in self._message_queues:
             del self._message_queues[client_id]
 
+        # T5：disconnect 后不得遗留 dispatcher / 后台任务
+        self._cancel_tasks(client_id)
+        self._frame_times.pop(client_id, None)
+
         if client_id in self._subscriptions:
             self._cleanup_subscriptions(client_id)
             del self._subscriptions[client_id]
@@ -166,6 +187,47 @@ class ConnectionManager:
             self._last_heartbeat[client_id] = datetime.now()
             if client_id in self._client_metadata:
                 self._client_metadata[client_id]["message_count"] += 1
+
+    def check_frame(self, client_id: str, text: str) -> Optional[str]:
+        """T5：WS 单帧体积上限 + 每连接消息速率；返回错误码或 None。"""
+        cfg = self._t5_config()
+        max_bytes = int(getattr(cfg, "WS_MAX_FRAME_BYTES", 65536))
+        max_rate = int(getattr(cfg, "WS_MAX_MESSAGES_PER_SEC", 60))
+        size = len((text or "").encode("utf-8"))
+        if size > max_bytes:
+            return "FRAME_TOO_LARGE"
+
+        now = time.monotonic()
+        times = self._frame_times.setdefault(client_id, deque())
+        while times and now - times[0] >= 1.0:
+            times.popleft()
+        if max_rate > 0 and len(times) >= max_rate:
+            return "RATE_LIMITED"
+        times.append(now)
+        return None
+
+    def track_task(self, client_id: str, task: asyncio.Task) -> None:
+        """T5：持有 dispatcher 等后台任务引用，done 时自动摘除。"""
+        tasks = self._dispatcher_tasks.setdefault(client_id, set())
+        tasks.add(task)
+        task.add_done_callback(lambda finished: tasks.discard(finished))
+
+    def _cancel_tasks(self, client_id: str) -> None:
+        tasks = self._dispatcher_tasks.pop(client_id, set())
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+
+    def pending_tasks(self, client_id: Optional[str] = None) -> int:
+        """T5：未结束的后台任务数（生命周期断言用）。"""
+        if client_id is not None:
+            return sum(
+                1 for task in self._dispatcher_tasks.get(client_id, set()) if not task.done()
+            )
+        return sum(
+            1 for tasks in self._dispatcher_tasks.values()
+            for task in tasks if not task.done()
+        )
 
     async def send_to_client(self, client_id: str, message: dict) -> bool:
         """
@@ -422,7 +484,13 @@ class WebSocketCallbackHandler:
             logger.warning("无可用事件循环，%s 的数据被丢弃", client_id)
             return False
 
-        loop.call_soon_threadsafe(queue.put_nowait, message)
+        def _put() -> None:
+            try:
+                queue.put_nowait(message)  # T5：有界队列，满则丢弃并告警
+            except asyncio.QueueFull:
+                logger.warning("T5 出站队列已满，丢弃推送: client=%s", client_id)
+
+        loop.call_soon_threadsafe(_put)
         return True
 
     def create_quote_callback(self, client_id: str, stock_code: str, period: str):

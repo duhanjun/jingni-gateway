@@ -10,7 +10,8 @@ client = TestClient(app)
 
 
 def test_unconfigured_key_returns_503(monkeypatch):
-    monkeypatch.setattr(config, "API_KEY", "")
+    # T1：read_key 是只读数据面的唯一凭据（JINGNI_API_KEY 仅为兼容别名）
+    monkeypatch.setattr(config, "READ_KEY", "")
     response = client.get("/api/v1/stats")
     assert response.status_code == 503
 

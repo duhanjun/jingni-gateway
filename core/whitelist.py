@@ -42,6 +42,23 @@ BLOCKED_RPC_FUNCTIONS = {
     ("gmtrade", "order_cancel_all"),
     ("gmtrade", "order_close_all"),
     ("gmtrade", "run"),
+    # T2：高危函数移出通用 RPC 面（不是"默认禁用"，是"不存在"）。
+    # 同时从 RPC_WHITELIST 删除，并在 core/capabilities.py 的 KNOWN_UNSUPPORTED
+    # 给出理由，使 /rpc/capabilities 明确列为 unsupported、调用返回 NOT_SUPPORTED。
+    ("xtdata", "create_sector_folder"),
+    ("xtdata", "create_sector"),
+    ("xtdata", "add_sector"),
+    ("xtdata", "remove_stock_from_sector"),
+    ("xtdata", "remove_sector"),
+    ("xtdata", "reset_sector"),
+    ("xtdata", "generate_index_data"),
+    ("xtdata", "reconnect"),
+    ("xttrader", "create_trader"),
+    ("xttrader", "register_callback"),
+    ("xttrader", "start"),
+    ("xttrader", "connect"),
+    ("xttrader", "stop"),
+    ("xttrader", "set_relaxed_response_order_enabled"),
 }
 
 RPC_WHITELIST = {
@@ -60,15 +77,12 @@ RPC_WHITELIST = {
         "get_holidays", "get_trading_calendar", "get_trading_time",
         "get_cb_info", "get_ipo_info", "get_period_list",
         "get_etf_info", "get_data_dir",
-        "create_sector_folder", "create_sector", "add_sector",
-        "remove_stock_from_sector", "remove_sector", "reset_sector",
+        # T2：板块增删改 / generate_index_data / reconnect 已移出 RPC 面
         "subscribe_formula", "unsubscribe_formula",
-        "call_formula", "call_formula_batch", "generate_index_data",
-        "reconnect",
+        "call_formula", "call_formula_batch",
     ],
     "xttrader": [
-        "create_trader", "register_callback", "start", "connect", "stop",
-        "set_relaxed_response_order_enabled",
+        # T2：生命周期/连接/回调注册/set_* 已移出 RPC 面，由网关内部管理
         "subscribe", "unsubscribe",
         # 下单/撤单/资金划转只允许走类型化端点，不进入通用 RPC
         "query_stock_asset", "query_stock_orders", "query_stock_trades",

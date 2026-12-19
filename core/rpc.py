@@ -18,14 +18,14 @@ RPC 执行模块。
 import asyncio
 import inspect
 import logging
-import traceback
 import zlib
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from providers.base import serialize_data
 from .capabilities import evaluate_rpc, evaluate_ws_module
-from .executor import normalize_timeout, run_module_call
+from .executor import ExecutorQueueFull, normalize_timeout, run_module_call
+from .jobs import lane_for_function
 from .sdk_compat import is_compat_function, wrap_trader
 
 logger = logging.getLogger(__name__)
@@ -457,23 +457,14 @@ def execute_xttrader_method(function: str, args: List[Any], kwargs: Dict[str, An
         result = method(*call_args, **kwargs)
         return {"success": True, "data": serialize_data(result)}
     except Exception as e:
-        logger.error(f"执行 xttrader.{function} 失败: {e}")
-        return {"success": False, "error": str(e)}
+        # T7：不回吐原始异常文本/堆栈，统一稳定错误码 + 脱敏文案
+        logger.error("执行 xttrader.%s 失败: %s", function, type(e).__name__)
+        return {"success": False, "error": "xttrader 方法执行失败",
+                "error_code": "XTTRADER_ERROR"}
 
 
-def is_function_whitelisted(module: str, function: str) -> bool:
-    """
-    检查函数是否在白名单中。
-
-    参数：
-        module: 模块名称
-        function: 函数名称
-
-    返回：
-        如果在白名单中返回 True，否则返回 False
-    """
-    from .whitelist import is_function_whitelisted as check_whitelist
-    return check_whitelist(module, function)
+# T9：白名单判定的唯一实现在 core/whitelist.py，本模块不再重复导出 wrapper。
+# 统一用法：from core.whitelist import is_function_whitelisted
 
 
 def adapt_xtdata_params(function: str, kwargs: dict) -> dict:
@@ -538,192 +529,45 @@ async def execute_rpc_call(
     timeout: int = 30,
     provider: Any = None
 ) -> dict:
+    """WS 通用 RPC 调用（T9：实现已收敛到 core.rpc_dispatch.dispatch_rpc）。
+
+    保留原函数签名与 WS 通道边界语义；四套重复的执行骨架统一在 core 层，
+    本函数只声明 WS adapter。响应统一带 request_id / elapsed_ms / 稳定 error_code。
     """
-    执行 RPC 调用。
+    from .rpc_dispatch import RpcAdapter, dispatch_rpc
 
-    这是执行远程过程调用的主入口。
-    它会验证函数是否在白名单中，必要时适配参数，
-    并在线程池中执行调用。
+    def _get_ref(mod):
+        if provider is not None and hasattr(provider, "get_module_reference"):
+            ref = provider.get_module_reference(mod)
+            if ref is not None:
+                return ref
+        return get_module_reference(mod)
 
-    参数：
-        module: 模块名称 (xtdata, xttrader, gmdata, gmtrade)
-        function: 要调用的函数名称
-        args: 函数的位置参数
-        kwargs: 函数的关键字参数
-        timeout: 执行超时时间（秒），默认 30 秒
-        provider: 可选的数据源实例，用于获取模块引用
+    def _probe(mod, mod_ref):
+        # xttrader 用专用探针；其余由 dispatch 按 mod_ref 自动构造
+        return _xttrader_probe if mod == "xttrader" else None
 
-    返回：
-        dict: 结果字典，包含以下键：
-            - success: bool - 调用是否成功
-            - data: Any - 序列化后的结果数据（成功时）
-            - error: str - 错误信息（失败时）
-            - module: str - 模块名称
-            - function: str - 函数名称
-            - execution_time_ms: float - 执行时间（毫秒）
-
-    示例：
-        >>> result = await execute_rpc_call(
-        ...     "xtdata",
-        ...     "get_market_data",
-        ...     [],
-        ...     {"stock_list": ["000001.SZ"], "period": "1d"}
-        ... )
-        >>> if result["success"]:
-        ...     print(result["data"])
-    """
-    start_time = datetime.now()
-
-    try:
-        timeout = normalize_timeout(timeout)
-
-        provider_name = _PROVIDER_FOR_MODULE.get(module)
-
-        # 通道边界：WebSocket RPC 只开放 xtdata/xttrader/gmdata/gmtrade；
-        # TDX 只能走 HTTP。
-        if provider_name:
-            ws_status, ws_reason = evaluate_ws_module(provider_name, module)
-            if ws_status != "supported":
-                return {
-                    "success": False,
-                    "error": ws_reason or f"{module} 不开放 WebSocket RPC",
-                    "error_code": "USE_HTTP_ENDPOINT",
-                    "support_status": ws_status,
-                    "module": module,
-                    "function": function,
-                }
-
-        mod_ref = get_module_reference(module)
-
-        if provider is not None and hasattr(provider, 'get_module_reference'):
-            provider_ref = provider.get_module_reference(module)
-            if provider_ref is not None:
-                mod_ref = provider_ref
-
-        probe = None
-        if module == "xttrader":
-            probe = _xttrader_probe
-        elif mod_ref is not None:
-            probe = lambda fn: callable(getattr(mod_ref, fn, None))
-
-        if provider_name:
-            status, reason = evaluate_rpc(provider_name, module, function, probe=probe)
-            if status != "supported":
-                return {
-                    "success": False,
-                    "error": reason or f"函数 {module}.{function} 不支持",
-                    "error_code": (
-                        "NOT_WHITELISTED"
-                        if status == "not_declared" else "NOT_SUPPORTED"
-                    ),
-                    "support_status": status,
-                    "module": module,
-                    "function": function
-                }
-
-        if mod_ref is None:
-            return {
-                "success": False,
-                "error": f"模块 {module} 未接入当前 RPC 通道",
-                "error_code": "NOT_SUPPORTED",
-                "support_status": "runtime_missing",
-                "module": module,
-                "function": function
-            }
-
-        if module == "xttrader":
-            result = await run_module_call(
-                "xttrader",
+    def _build(mod, fn, call_args, call_kwargs, func):
+        if mod == "xttrader":
+            return (
                 execute_xttrader_method,
-                (function, args, kwargs),
-                timeout=timeout,
-                lane="trade",
+                (fn, list(call_args), call_kwargs),
+                {},
+                "trade",
             )
-            execution_time = (datetime.now() - start_time).total_seconds() * 1000
-            result["module"] = module
-            result["function"] = function
-            result["execution_time_ms"] = execution_time
-            return result
-
-        func = getattr(mod_ref, function, None)
-        if func is None:
-            return {
-                "success": False,
-                "error": f"函数 {module}.{function} 在当前运行时未提供",
-                "error_code": "NOT_SUPPORTED",
-                "support_status": "runtime_missing",
-                "module": module,
-                "function": function
-            }
-
-        if not callable(func):
-            return {
-                "success": False,
-                "error": f"{module}.{function} 不可调用",
-                "module": module,
-                "function": function
-            }
-
-        logger.info(f"RPC 调用: {module}.{function}")
-        logger.debug(f"  args={args}, kwargs={kwargs}")
-
-        if module == "xtdata":
-            adapted_kwargs = adapt_xtdata_params(function, kwargs)
-            if adapted_kwargs != kwargs:
-                logger.debug(f"  适配后的参数: {adapted_kwargs}")
-                kwargs = adapted_kwargs
-
-        validate_kwargs(func, kwargs, args)
-        result = await run_module_call(
-            module, func, args, kwargs, timeout=timeout,
-            lane="trade" if module == "gmtrade" else "data",
+        return func, call_args, call_kwargs, (
+            lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")
         )
 
-        serialized_result = serialize_data(result)
-
-        execution_time = (datetime.now() - start_time).total_seconds() * 1000
-
-        logger.info(f"RPC 调用成功: {module}.{function}, 耗时: {execution_time:.2f}ms")
-
-        return {
-            "success": True,
-            "data": serialized_result,
-            "module": module,
-            "function": function,
-            "execution_time_ms": execution_time
-        }
-
-    except InvalidRpcArguments as e:
-        logger.warning(f"RPC 参数校验失败: {module}.{function}: {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "error_code": e.error_code,
-            "unknown_params": e.unknown,
-            "missing_params": e.missing,
-            "module": module,
-            "function": function,
-            "execution_time_ms": (datetime.now() - start_time).total_seconds() * 1000
-        }
-    except TimeoutError as e:
-        logger.error(f"RPC 调用超时: {module}.{function}")
-        return {
-            "success": False,
-            "error": str(e),
-            "module": module,
-            "function": function,
-            "execution_time_ms": (datetime.now() - start_time).total_seconds() * 1000
-        }
-    except Exception as e:
-        logger.error(f"RPC 调用失败: {module}.{function}")
-        logger.error(f"错误: {str(e)}")
-        logger.error(f"堆栈跟踪: {traceback.format_exc()}")
-
-        return {
-            "success": False,
-            "error": str(e),
-            "error_traceback": traceback.format_exc(),
-            "module": module,
-            "function": function,
-            "execution_time_ms": (datetime.now() - start_time).total_seconds() * 1000
-        }
+    adapter = RpcAdapter(
+        provider_name=None,  # 按 core.rpc._PROVIDER_FOR_MODULE 推断
+        runner=run_module_call,  # T9：保留路由层执行器注入能力
+        get_mod_ref=_get_ref,
+        probe=_probe,
+        normalize_kwargs=(
+            lambda mod, fn, kw: adapt_xtdata_params(fn, kw) if mod == "xtdata" else kw
+        ),
+        build_call=_build,
+        ws_only=True,
+    )
+    return await dispatch_rpc(adapter, module, function, args, kwargs, timeout)

@@ -27,7 +27,17 @@ from core.sdk_compat import (
     wrap_trader,
     wrap_xtdata,
 )
-from core.whitelist import RPC_WHITELIST
+from core.whitelist import BLOCKED_RPC_FUNCTIONS, RPC_WHITELIST
+
+# T2：以下登记项对应的高危/状态改写函数已移出通用 RPC 面，
+# 不再出现在 RPC_WHITELIST 中，但仍在缺口登记表里（registry 是 SDK 事实，不是 RPC 面）。
+T2_REMOVED = {
+    ("xtdata", "create_sector_folder"),
+    ("xtdata", "create_sector"),
+    ("xtdata", "remove_stock_from_sector"),
+    ("xtdata", "reset_sector"),
+    ("xtdata", "generate_index_data"),
+}
 
 
 def test_registry_declares_exactly_26_functions():
@@ -44,7 +54,13 @@ def test_registry_declares_exactly_26_functions():
 
 def test_registry_entries_are_declared_in_whitelist():
     for entry in MISSING_SDK_FUNCTIONS:
-        assert entry.function in RPC_WHITELIST[entry.module], entry.function
+        key = (entry.module, entry.function)
+        if key in T2_REMOVED:
+            # T2：只允许以「已移出 RPC 面」的方式缺席，并保留 blocked 兜底
+            assert entry.function not in RPC_WHITELIST[entry.module]
+            assert key in BLOCKED_RPC_FUNCTIONS
+        else:
+            assert entry.function in RPC_WHITELIST[entry.module], entry.function
         assert entry.reason, entry.function
         if entry.strategy == STRATEGY_DERIVED:
             assert entry.derivation
@@ -321,9 +337,13 @@ def test_capability_snapshot_exposes_compat_and_missing_sdk():
         runtime_available=True,
     )
 
-    assert snapshot["rpc"]["counts"]["xtdata"]["declared"] == 48
-    assert snapshot["rpc"]["counts"]["xtdata"]["compat"] == 9
-    assert set(snapshot["rpc"]["compat"]["xtdata"]) == set(compat_functions("xtdata"))
+    # T2：xtdata 白名单移除 8 个高危/状态改写函数；其中 4 个是 compat 实现，
+    # 因此 declared 48->40、compat 9->5，compat 清单不再等于全部 compat 实现。
+    assert snapshot["rpc"]["counts"]["xtdata"]["declared"] == 40
+    assert snapshot["rpc"]["counts"]["xtdata"]["compat"] == 5
+    assert set(snapshot["rpc"]["compat"]["xtdata"]) == (
+        set(compat_functions("xtdata")) - {fn for module, fn in T2_REMOVED if module == "xtdata"}
+    )
     assert set(snapshot["rpc"]["compat"]["xttrader"]) == {"query_position_statistics", "query_secu_account"}
 
     assert len(snapshot["missing_sdk"]["xtdata"]) == 16

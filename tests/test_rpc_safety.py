@@ -12,10 +12,12 @@ from core.rpc import InvalidRpcArguments, validate_kwargs
 from core.whitelist import BLOCKED_RPC_FUNCTIONS, RPC_WHITELIST, is_function_whitelisted
 
 
-def test_lanes_are_isolated_but_tdx_is_single_serial():
+def test_lanes_are_isolated_including_tdx():
     assert get_executor("xtdata", "data") is not get_executor("xtdata", "trade")
-    # tqcenter 是进程级单客户端，data/trade 必须收敛到同一串行执行器
-    assert get_executor("tdxquant", "data") is get_executor("tdxquant", "trade")
+    # T3：tdxquant 不再对 data/trade 单键收敛，慢数据调用不能堵住撤单。
+    # SDK 单线程约束改为可选的 JINGNI_TDX_STRICT_SERIAL 互斥锁（默认关闭）。
+    assert get_executor("tdxquant", "data") is not get_executor("tdxquant", "trade")
+    assert get_executor("tdxquant", "data") is not get_executor("tdxquant", "bulk")
 
 
 def test_blocked_functions_are_not_whitelisted():

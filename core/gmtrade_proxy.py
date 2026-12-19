@@ -58,6 +58,16 @@ class GMTradeProxy:
         if not self.available:
             raise GMTradeBridgeError("gmtrade sidecar 不可用：Python 或 bridge 脚本不存在")
 
+        # T6：启动前校验上游端点与 sidecar 解释器路径；非法值不启动子进程。
+        # 数字签名/哈希校验属外部动作，未在此处推断。
+        try:
+            from config import validate_gmtrade_endpoint, validate_gmtrade_python
+
+            self._endpoint = validate_gmtrade_endpoint(self._endpoint)
+            self._python_path = validate_gmtrade_python(self._python_path)
+        except ValueError as exc:
+            raise GMTradeBridgeError(f"gmtrade sidecar 配置非法: {exc}") from exc
+
         env = os.environ.copy()
         env["JINGNI_GM_TOKEN"] = self._token
         env["JINGNI_GM_ACCOUNT_ID"] = self._account_id

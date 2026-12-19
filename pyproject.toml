@@ -82,4 +82,8 @@ python_files = "test_*.py"
 python_functions = "test_*"
 
 [tool.uv.sources]
-# 使用默认的 PyPI 源
+# T10：依赖单一事实源 = pyproject.toml + uv.lock；requirements.txt 由本文件导出，
+# 禁止手工维护独立钉版。uv.lock 当前解析自清华镜像源
+# (https://pypi.tuna.tsinghua.edu.cn/simple/)，属私有化部署约束；
+# 重建锁文件须显式配置同一 index。CI 用 `uv lock --check` 阻断口径漂移，
+# 用 `--cov-fail-under` 强制覆盖率下限（见 .github/workflows/ci.yml）。

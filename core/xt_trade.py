@@ -3,7 +3,7 @@ XtQuant（迅投 QMT）类型化交易服务。
 
 - 所有调用走 xttrader 的 trade lane；
 - 下单/撤单不再通过通用反射 RPC；
-- 进程内 client_order_id 幂等缓存，重启丢失。
+- T4：client_order_id 幂等改走三 provider 共用的 SQLite 表（进程内缓存为一级快路径）。
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
 from core.executor import run_module_call
+from core.idempotency import lookup_order, record_order
 from core.rpc import execute_xttrader_method
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,8 @@ class XtConfigError(XtTradeError):
 
 
 class XtTradeService:
+    PROVIDER = "xtquant"  # T4：统一幂等表的 provider 维度
+
     def __init__(self, provider, config=None):
         self._provider = provider
         self._config = config or getattr(provider, "_config", None)
@@ -120,6 +123,9 @@ class XtTradeService:
         price: float,
         client_order_id: Optional[str] = None,
         strategy_name: str = "jingni-gateway",
+        *,
+        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",       # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         account = self._require_account()
 
@@ -169,13 +175,16 @@ class XtTradeService:
             self._cache_order(client_order_id, canonical)
 
         audit_logger.info(
-            "place_order stock=%s side=%s volume=%s price=%s state=%s order_id=%s",
-            stock_code, canonical["side"], order_volume, price,
-            canonical["state"], canonical["order_id"],
+            "place_order key_id=%s ip=%s client_order_id=%s stock=%s side=%s volume=%s "
+            "price=%s state=%s order_id=%s",
+            key_id, ip, client_order_id or "", stock_code, canonical["side"],
+            order_volume, price, canonical["state"], canonical["order_id"],
         )
         return canonical
 
-    async def cancel_order(self, order_id: int) -> Dict[str, Any]:
+    async def cancel_order(
+        self, order_id: int, *, key_id: str = "", ip: str = ""
+    ) -> Dict[str, Any]:
         """撤单并对账终态。
 
         ``cancel_order_stock`` 返回 0 仅表示撤单请求被受理，不代表委托已撤。
@@ -250,8 +259,9 @@ class XtTradeService:
             "order": last_order,
         }
         audit_logger.info(
-            "cancel_order order_id=%s request_accepted=%s state=%s status=%s polls=%s",
-            order_id, request_accepted, state, status, polls,
+            "cancel_order key_id=%s ip=%s order_id=%s request_accepted=%s state=%s "
+            "status=%s polls=%s",
+            key_id, ip, order_id, request_accepted, state, status, polls,
         )
         return payload
 
@@ -301,15 +311,25 @@ class XtTradeService:
     def _get_cached(self, client_order_id: str) -> Optional[Dict[str, Any]]:
         with self._order_cache_lock:
             entry = self._order_cache.get(client_order_id)
-            if entry is None:
-                return None
-            if time.monotonic() - entry["ts"] > self._order_cache_ttl:
-                self._order_cache.pop(client_order_id, None)
-                return None
-            self._order_cache.move_to_end(client_order_id)
-            return entry["result"]
+            if entry is not None:
+                if time.monotonic() - entry["ts"] > self._order_cache_ttl:
+                    self._order_cache.pop(client_order_id, None)
+                else:
+                    self._order_cache.move_to_end(client_order_id)
+                    return entry["result"]
+
+        # T4：进程内缓存未命中时查统一 SQLite 幂等表（跨重启/跨进程）
+        persisted = lookup_order(self.PROVIDER, client_order_id)
+        if persisted is not None:
+            with self._order_cache_lock:
+                self._order_cache[client_order_id] = {
+                    "ts": time.monotonic(), "result": dict(persisted),
+                }
+        return persisted
 
     def _cache_order(self, client_order_id: str, result: Dict[str, Any]) -> None:
+        # T4：与 GM / TDX 共用同一张表、同一唯一索引
+        record_order(self.PROVIDER, client_order_id, self._account, result)
         with self._order_cache_lock:
             self._order_cache[client_order_id] = {
                 "ts": time.monotonic(),

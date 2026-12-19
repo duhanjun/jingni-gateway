@@ -22,7 +22,8 @@ from config import config
 from core.tdx_trade import TdxError, TdxNotLoggedInError, TdxTradeService
 from api.tdxquant import _tdx_sdk_error
 
-HEADERS = {"X-API-Key": config.API_KEY}
+# T1：/trade/* 只接受 trade_key（X-Trade-Key），read_key 不能用于交易端点
+HEADERS = {"X-Trade-Key": config.TRADE_KEY}
 
 
 class FakeTq:
@@ -173,11 +174,13 @@ def test_place_order_without_login_refuses_before_send():
     assert "order" not in tq.calls
 
 
-def test_api_place_order_without_login_reports_not_logged_in(client_with_error_provider):
+def test_api_place_order_without_login_reports_not_logged_in(client_with_error_provider, monkeypatch):
     client, api_module = client_with_error_provider
     api_module._tdx_trade_service = _service(
         FakeTq(asset={"ErrorId": "0", "Value": []})
     )
+    # T1 dry-run 双开关都打开才进入交易服务，继续验证 SDK 错误载荷
+    monkeypatch.setattr(config, "ENABLE_LIVE_TRADING", True)
 
     response = client.post(
         "/api/v1/tdxquant/trade/order",
@@ -189,6 +192,7 @@ def test_api_place_order_without_login_reports_not_logged_in(client_with_error_p
             "price_type": 0,
             "price": 10.0,
             "notify": 0,
+            "live": True,
         },
     )
 

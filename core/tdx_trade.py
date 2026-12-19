@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.executor import run_module_call
+from core.idempotency import lookup_order, record_order
 from providers.tdx_provider import TdxConfigError, TdxError, TdxProvider
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,8 @@ class TdxNotLoggedInError(TdxError):
 
 class TdxTradeService:
     """tqcenter 交易服务。"""
+
+    PROVIDER = "tdxquant"  # T4：统一幂等表的 provider 维度
 
     def __init__(self, provider: TdxProvider, config=None, state_path: Optional[str] = None):
         self._provider = provider
@@ -117,6 +120,9 @@ class TdxTradeService:
         price: float,
         notify: int = 0,
         client_order_id: Optional[str] = None,
+        *,
+        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",       # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         if client_order_id:
             cached = self._get_cached_order(client_order_id)
@@ -124,8 +130,9 @@ class TdxTradeService:
                 replay = await self._reconcile_replay(client_order_id, cached)
                 replay["idempotent_replay"] = True
                 audit_logger.info(
-                    "place_order replay client_order_id=%s order_id=%s state=%s reconciled=%s",
-                    client_order_id, replay.get("order_id"), replay.get("state"),
+                    "place_order replay key_id=%s ip=%s client_order_id=%s order_id=%s "
+                    "state=%s reconciled=%s",
+                    key_id, ip, client_order_id, replay.get("order_id"), replay.get("state"),
                     replay.get("pending_reconciled", False),
                 )
                 return replay
@@ -151,9 +158,11 @@ class TdxTradeService:
             self._cache_order(client_order_id, result)
 
         audit_logger.info(
-            "place_order stock=%s side=%s volume=%s price=%s state=%s order_id=%s raw=%s",
-            stock_code, result.get("side"), order_volume, price,
-            result.get("state"), result.get("order_id"), result.get("raw_value"),
+            "place_order key_id=%s ip=%s client_order_id=%s stock=%s side=%s volume=%s "
+            "price=%s state=%s order_id=%s raw=%s",
+            key_id, ip, client_order_id or "", stock_code, result.get("side"),
+            order_volume, price, result.get("state"), result.get("order_id"),
+            result.get("raw_value"),
         )
         return result
 
@@ -258,6 +267,9 @@ class TdxTradeService:
 
         persisted = self._get_persisted_order(client_order_id)
         if persisted is None:
+            # T4：原有 TDX 专用表未命中时，查三 provider 统一 SQLite 幂等表
+            persisted = lookup_order(self.PROVIDER, client_order_id)
+        if persisted is None:
             return None
         with self._order_cache_lock:
             self._order_cache[client_order_id] = {
@@ -274,7 +286,10 @@ class TdxTradeService:
         return self._order_cache_ttl
 
     def _cache_order(self, client_order_id: str, result: Dict[str, Any]) -> None:
-        self._save_persisted_order(client_order_id, result)
+        self._save_persisted_order(client_order_id, result)  # 既有 TDX 专用表（不回退）
+        # T4：同时写统一幂等表，三 provider 口径一致
+        account = str(getattr(getattr(self._config, "TDX", None), "account", "") or "")
+        record_order(self.PROVIDER, client_order_id, account, result)
         with self._order_cache_lock:
             self._order_cache[client_order_id] = {
                 "ts": time.monotonic(),
@@ -355,7 +370,9 @@ class TdxTradeService:
         raw = tq.cancel_order_stock(handle, stock_code, str(order_id))
         return raw if isinstance(raw, dict) else {"Value": raw}
 
-    async def cancel_order(self, stock_code: str, order_id: str) -> Dict[str, Any]:
+    async def cancel_order(
+        self, stock_code: str, order_id: str, *, key_id: str = "", ip: str = ""
+    ) -> Dict[str, Any]:
         """
         撤单并等待状态落地。
 
@@ -391,6 +408,7 @@ class TdxTradeService:
                     return await self._cancel_result(
                         stock_code, order_id, before, last_raw, "confirmed",
                         last_order, polls, attempts,
+                        key_id=key_id, ip=ip,
                     )
                 if time.monotonic() >= deadline:
                     break
@@ -413,6 +431,7 @@ class TdxTradeService:
         return await self._cancel_result(
             stock_code, order_id, before, last_raw, state,
             last_order, polls, attempts,
+            key_id=key_id, ip=ip,
         )
 
     async def _find_order(self, order_id: str) -> Optional[Dict[str, Any]]:
@@ -441,6 +460,8 @@ class TdxTradeService:
         order: Optional[Dict[str, Any]],
         polls: int,
         attempts: int,
+        key_id: str = "",
+        ip: str = "",
     ) -> Dict[str, Any]:
         after = await self.query_asset()
         result = {
@@ -458,8 +479,10 @@ class TdxTradeService:
             "raw": raw,
         }
         audit_logger.info(
-            "cancel_order stock=%s order_id=%s attempts=%s raw_value=%s state=%s status=%s polls=%s",
-            stock_code, order_id, attempts, result["raw_value"], state, result["status"], polls,
+            "cancel_order key_id=%s ip=%s stock=%s order_id=%s attempts=%s raw_value=%s "
+            "state=%s status=%s polls=%s",
+            key_id, ip, stock_code, order_id, attempts, result["raw_value"],
+            state, result["status"], polls,
         )
         return result
 

@@ -20,13 +20,16 @@
 - HTTP 类型化交易端点 + 通用数据 RPC
 - 通用 RPC **不再暴露下单/撤单**，交易写操作只走 `/trade/*`
 - `/rpc/whitelist`、`/rpc/methods` 只暴露 supported；`/rpc/capabilities` 返回 supported / unsupported / runtime_missing / compat 完整矩阵，并列出 xtquant SDK 26 项缺口处置
-- API Key 认证，支持 `X-API-Key` Header 和 `api_key` Query 参数
+- 分级 API Key 认证（T1）：`X-API-Key`（read_key，只读）与 `X-Trade-Key`（trade_key，`/trade/*`），**仅 Header 传递，不接受 URL Query 传参**
+- 默认 dry-run 双开关（T1）：请求体 `live=true` + `JINGNI_ENABLE_LIVE_TRADING=1` 才产生真实委托
+- TLS 终止开关（T1）：`JINGNI_TLS_KEYFILE` / `JINGNI_TLS_CERTFILE` / `JINGNI_TLS_REQUIRE`；启用后 `/ws` 用 `wss://`
+- 审计日志补 `key_id` / `ip`（T1），不记明文 key
 - 默认监听 `127.0.0.1`，避免无意暴露到局域网
 
 ### 执行与稳定性
 
-- `data` / `trade` / `bulk` 三条执行 lane，避免长任务饿死交易
-- 全局共享执行器 + 真异步超时；超时后明确返回，不再阻塞事件循环
+- `data` / `trade` / `bulk` 三条执行 lane（T3：按 `(module, lane)` 分有界串行执行器，`tdxquant` 不再收敛为单一 serial 队列），避免长任务饿死交易
+- 有界队列满时 429 / `RATE_LIMITED` 拒绝；真异步超时后明确返回，不再阻塞事件循环（超时后底层线程仍可能运行，靠幂等与对账兜底）
 - RPC 参数严格校验：未知参数、缺必填参数直接返回 `INVALID_ARGUMENT`
 - 阻塞函数黑名单：`xtdata.run`、`xttrader.run_forever`、`gmtrade.run` 等不再进入 RPC
 - DataFrame / NumPy / NaN / Inf / datetime 统一序列化
@@ -216,7 +219,13 @@ copy .env.example .env
 
 | 变量 | 说明 |
 |---|---|
-| `JINGNI_API_KEY` | API 认证密钥；为空时受保护接口拒绝访问 |
+| `JINGNI_READ_KEY` | read_key：只读数据接口密钥；为空时受保护接口拒绝访问 |
+| `JINGNI_TRADE_KEY` | trade_key：`/trade/*` 交易密钥，独立配置可单独吊销；未配置即拒绝交易 |
+| `JINGNI_API_KEY` | 兼容别名；未设 `JINGNI_READ_KEY` 时回退到此值，不得用于交易 |
+| `JINGNI_READ_KEY_ID` / `JINGNI_TRADE_KEY_ID` | 审计日志中的 key 标识（默认 `read` / `trade`），非明文 key |
+| `JINGNI_ENABLE_LIVE_TRADING` | `1/0` dry-run 环境级开关；默认 `0`，配合请求体 `live=true` 才下单 |
+| `JINGNI_TLS_KEYFILE` / `JINGNI_TLS_CERTFILE` | TLS 终止证书/私钥路径；两者齐备时 uvicorn 启用 `ssl_*`，`/ws` 用 `wss://` |
+| `JINGNI_TLS_REQUIRE` | `1/0` 生产强制 TLS；为 `1` 且证书无效时启动即失败 |
 | `JINGNI_API_HOST` | 监听地址，默认 `127.0.0.1` |
 | `JINGNI_API_PORT` | 端口，默认 `8000` |
 | `JINGNI_LOG_LEVEL` | 日志级别 |
@@ -262,17 +271,27 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 | `http://127.0.0.1:8000/health` | 总健康检查 |
 | `http://127.0.0.1:8000/docs` | Swagger UI |
 | `http://127.0.0.1:8000/redoc` | ReDoc |
-| `ws://127.0.0.1:8000/ws?client_id=xxx&api_key=xxx` | WebSocket |
+| `ws://127.0.0.1:8000/ws?client_id=xxx`（凭据走握手 Header `X-API-Key`；启用 TLS 时用 `wss://`） | WebSocket |
 
 ---
 
 ## API
 
-所有受保护接口都需要：
+只读数据接口需要 read_key：
 
 ```http
-X-API-Key: <JINGNI_API_KEY>
+X-API-Key: <JINGNI_READ_KEY>
 ```
+
+`/trade/*` 接口只接受独立的 trade_key（read_key 会被拒为 401）：
+
+```http
+X-Trade-Key: <JINGNI_TRADE_KEY>
+```
+
+凭据一律走 Header；不接受 URL Query 传参，避免进入代理/握手日志。交易默认 dry-run：
+只有请求体带 `live=true` 且 `JINGNI_ENABLE_LIVE_TRADING=1` 时才报单，否则返回
+`error_code=DRY_RUN` 且 `data.order_submitted=false`（不产生委托）。
 
 ### 通用端点
 
@@ -405,10 +424,11 @@ curl.exe -X POST "http://127.0.0.1:8000/api/v1/tdxquant/rpc/execute" `
 
 ## WebSocket
 
-连接：
+连接（凭据放在握手 Header，不放在 URL；启用 TLS 时地址改 `wss://`）：
 
 ```text
-ws://127.0.0.1:8000/ws?client_id=demo&api_key=<JINGNI_API_KEY>
+ws://127.0.0.1:8000/ws?client_id=demo
+X-API-Key: <JINGNI_READ_KEY>
 ```
 
 订阅行情：
@@ -468,6 +488,29 @@ xtquant 的 HTTP/WS live 用例会先探测 `xtdata.get_client()`；连接不到
 ```
 
 测试不会主动下实盘单；TDX/GM 真实交易需要交易时段和显式配置。真实终端联调按 `真实环境联调清单.md` 执行。
+
+---
+
+## P1 整改落地状态（T3–T6）
+
+> 对应 `Docs/code-audit-2026-12-16.md` §8；每条改动以 T 编号标注，便于追溯。
+
+- **T3 执行器**：每个 `(module, lane)` 一个**有界**串行队列（`core/executor.py`），队列满抛 `ExecutorQueueFull`，HTTP 统一 429 / `RATE_LIMITED`；`tdxquant` 不再单键收敛为 `serial`，data / trade / bulk 各自隔离，慢数据调用不再堵住撤单。`download_*` 长任务划入 `bulk` lane 并可经 `POST /api/v1/rpc/jobs` job 化、`GET /api/v1/rpc/jobs/{job_id}` 轮询；`GET /api/v1/metrics/executor` 返回队列深度/容量/拒绝数。`JINGNI_TDX_STRICT_SERIAL=1` 可对 tqcenter 全部调用加进程级互斥锁（**会重新引入队头阻塞，默认关闭**）。
+- **T4 幂等**：`core/idempotency.py` 提供三 provider 共用的 SQLite 表 `order_idempotency`（唯一索引 `(client_order_id, provider)`，含 `params_hash` / `broker_order_id` / `state`），GM / XtQuant / TDX 交易服务均接入；进程内缓存为一级快路径，缓存丢失时从表重放并返回 `idempotent_replay=true`，不产生第二笔委托。启动时 `reconcile_at_startup` 将本地 `accepted` 但券商查不到的委托标为 `UNKNOWN` 并告警；仅在存在待对账行时才查券商。**部署须显式配置 `JINGNI_IDEMPOTENCY_DB`**（缺省关闭，避免开发/CI 多轮复用同一库造成误重放）。
+- **T5 网关层**：每 key 令牌桶限流（429 / `RATE_LIMITED`）、HTTP 请求体与 WS 单帧上限、WS 每连接消息速率上限、`TrustedHostMiddleware`（`JINGNI_TRUSTED_HOSTS`）、可信代理头部白名单（`JINGNI_TRUSTED_PROXY_IPS`，仅采信白名单代理的 `X-Forwarded-For` / `X-Forwarded-Proto`；其余转发头一律剥离）、WS dispatcher 任务由 `ConnectionManager` 持有并在 `disconnect` 取消，出站队列有界（`JINGNI_WS_QUEUE_MAXSIZE`）。`uvicorn.run(..., proxy_headers=False)`，转发头部只由本仓中间件裁决。
+- **T6 信任边界**：`JINGNI_GMTRADE_ENDPOINT` 严格 `host:port` + 主机白名单、`JINGNI_GMTRADE_PYTHON` 限定项目内 `.venv310` 解释器，非法值启动即失败；`core/gmtrade_proxy.py` 在 `Popen` 前复核；`tools/gmtrade_bridge.py` 在 `set_endpoint` 前复核；`providers/tdx_provider.py` 取消 `sys.path.append` 外部目录，改为显式 `importlib` 加载 + 目录归属/符号链接/权限/可选 SHA256 校验。**数字签名/哈希基准、TLS 证书与真实密钥分发属外部动作**，本仓只提供校验入口，不内置任何凭据或证书。
+
+### 部署边界与信任边界（D2 决策，T6）
+
+**决策**：网关保留交易职责（D1 现状不变），但按部署边界分三档强制配套控制；跨档升级需逐档满足全部条目，不得跳档。
+
+| 档位 | 监听与网络 | 传输与鉴权 | 代理与主机 | 幂等与审计 | 外部动作（需另行授权） |
+|---|---|---|---|---|---|
+| **本机 / 开发** | `JINGNI_API_HOST=127.0.0.1`；不开端口映射 | 明文 HTTP 可接受；`JINGNI_ENABLE_LIVE_TRADING=0`（默认 dry-run） | `JINGNI_TRUSTED_HOSTS=localhost,127.0.0.1`；`JINGNI_TRUSTED_PROXY_IPS` 留空 | 可用进程内缓存；`JINGNI_IDEMPOTENCY_DB` 可留空 | 无 |
+| **局域网 / 内网** | 绑定内网地址 + 主机防火墙/IP 白名单；禁止公网入站 | **必须** `JINGNI_TLS_REQUIRE=1` 或反向代理 TLS 终止，`/ws` 用 `wss://`；`X-API-Key` / `X-Trade-Key` 分级，分别轮换 | `JINGNI_TRUSTED_HOSTS` 显式列内网域名；反代在内则把反代 IP 写入 `JINGNI_TRUSTED_PROXY_IPS`，其余转发头剥离 | **必须**配置 `JINGNI_IDEMPOTENCY_DB` 并开启启动对账；审计日志含 `key_id` / `ip` | 签发/部署内网 TLS 证书、分发分级密钥 |
+| **公网 / 跨组织** | 仅经反向代理暴露，网关不直接监听公网；网络层 IP 白名单 | 强制 TLS + `wss://`；`JINGNI_ENABLE_LIVE_TRADING` 默认 0，实盘需单独审批并保留 `live=true` 请求级开关 | 严格 `JINGNI_TRUSTED_HOSTS` + 单一可信反代 IP；`uvicorn` 不采信转发头 | 统一 SQLite 幂等表 + 启动对账 + 独立审计落盘；每 key 限流按实测容量调优 | 证书链与轮换流程、密钥分发与吊销流程、D1 书面结论 |
+
+**共同约束**：三档均不接受 URL Query 传参（T1）；`download_*` 长任务走 bulk/job；`JINGNI_GMTRADE_ENDPOINT` / `JINGNI_GMTRADE_PYTHON` 非法值启动即失败；`tqcenter` 插件目录只从配置的 `JINGNI_TDX_HOME` 内加载。**未在仓内落地的外部动作**：TLS 证书生成与部署、真实密钥分发与吊销、券商侧对账接口的生产联调、可信反代的具体配置与 IP 清单。
 
 ---
 
