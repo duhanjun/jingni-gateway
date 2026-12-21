@@ -41,9 +41,9 @@ _xt_trade_service = None
 def get_xtquant_provider():
     """
     获取 XtQuant 提供者实例。
-    
+
     使用单例模式，确保全局只有一个提供者实例。
-    
+
     返回：
         XtQuantProvider 实例
     """
@@ -51,6 +51,7 @@ def get_xtquant_provider():
     if _xtquant_provider_instance is None:
         from providers.xtquant_provider import XtQuantProvider
         from config import config
+
         _xtquant_provider_instance = XtQuantProvider(config)
         _xtquant_provider_instance.initialize()
     return _xtquant_provider_instance
@@ -59,7 +60,7 @@ def get_xtquant_provider():
 def set_xtquant_provider(provider):
     """
     设置 XtQuant 提供者实例。
-    
+
     参数：
         provider: XtQuantProvider 实例
     """
@@ -72,6 +73,7 @@ def get_xt_trade_service() -> XtTradeService:
     global _xt_trade_service
     if _xt_trade_service is None:
         from config import config
+
         _xt_trade_service = XtTradeService(get_xtquant_provider(), config)
     return _xt_trade_service
 
@@ -99,8 +101,7 @@ def _xtquant_capability_snapshot() -> dict:
     from core.rpc import get_xttrader_instance
 
     refs = {
-        "xtdata": provider.get_module_reference("xtdata")
-        if provider.is_available else None,
+        "xtdata": provider.get_module_reference("xtdata") if provider.is_available else None,
         # 有实例时用兼容代理判断“SDK 是否已恢复同名方法”
         "xttrader": get_xttrader_instance() or provider.get_module_reference("xttrader"),
     }
@@ -144,6 +145,7 @@ class XtQuantRpcExecuteRequest(RpcExecuteRequest):
 
     不传 timeout 时回退到路由的 query 参数；其余字段不再重复定义（P2-6）。
     """
+
     timeout: Optional[int] = Field(None, ge=1, le=600)
 
 
@@ -170,9 +172,7 @@ def _xt_adapter():
                 {},
                 "trade",
             )
-        return func, call_args, call_kwargs, (
-            lane_for_function(mod, fn) or "data"
-        )
+        return func, call_args, call_kwargs, (lane_for_function(mod, fn) or "data")
 
     return RpcAdapter(
         provider_name="xtquant",
@@ -189,11 +189,7 @@ def _xt_adapter():
 
 
 async def _execute_xtquant_rpc_call(
-    module: str,
-    function: str,
-    args: List[Any],
-    kwargs: dict,
-    timeout: int = 30
+    module: str, function: str, args: List[Any], kwargs: dict, timeout: int = 30
 ) -> dict:
     """T9：兼容别名；原重复实现已收敛到 core.rpc_dispatch.dispatch_rpc。"""
     from core.rpc_dispatch import dispatch_rpc
@@ -205,7 +201,7 @@ async def _execute_xtquant_rpc_call(
 async def xtquant_health(api_key: str = Depends(get_api_key)):
     """
     检查 XtQuant 服务状态。
-    
+
     返回：
         服务可用性状态和版本信息
     """
@@ -217,15 +213,13 @@ async def xtquant_health(api_key: str = Depends(get_api_key)):
         "xtdata_available": provider.is_xtdata_available,
         "xttrader_available": provider.is_xttrader_available,
         "account_configured": bool(getattr(provider._config, "ACCOUNT_ID", "")),
-        "version": provider.get_version()
+        "version": provider.get_version(),
     }
 
 
 @router.post("/rpc/execute")
 async def execute_xtquant_rpc(
-    request: XtQuantRpcExecuteRequest,
-    api_key: str = Depends(get_api_key),
-    timeout: int = 30
+    request: XtQuantRpcExecuteRequest, api_key: str = Depends(get_api_key), timeout: int = 30
 ):
     """
     执行 XtQuant RPC 调用。
@@ -235,7 +229,7 @@ async def execute_xtquant_rpc(
     参数：
         request: RPC 执行请求
         timeout: 超时时间（秒）
-    
+
     返回：
         执行结果
     """
@@ -245,7 +239,7 @@ async def execute_xtquant_rpc(
         function=request.function,
         args=request.args,
         kwargs=request.kwargs,
-        timeout=effective_timeout
+        timeout=effective_timeout,
     )
     return result
 
@@ -281,28 +275,19 @@ async def list_xtquant_methods(api_key: str = Depends(get_api_key)):
     methods = []
     for module, functions in supported.items():
         for func in functions:
-            methods.append({
-                "module": module,
-                "function": func
-            })
+            methods.append({"module": module, "function": func})
 
-    return {
-        "total": len(methods),
-        "methods": methods
-    }
+    return {"total": len(methods), "methods": methods}
 
 
 @router.post("/symbol/convert")
-async def convert_symbols(
-    request: SymbolConvertRequest,
-    api_key: str = Depends(get_api_key)
-):
+async def convert_symbols(request: SymbolConvertRequest, api_key: str = Depends(get_api_key)):
     """
     转换股票代码格式。
-    
+
     参数：
         request: 股票代码转换请求
-    
+
     返回：
         转换结果
     """
@@ -314,7 +299,7 @@ async def convert_symbols(
         "success": True,
         "original": request.symbols,
         "converted": converted,
-        "format": request.to_format
+        "format": request.to_format,
     }
 
 

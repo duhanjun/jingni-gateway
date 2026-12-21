@@ -28,8 +28,14 @@ _counters: Dict[str, int] = {
 _lock = threading.Lock()
 
 
-def observe(elapsed_ms: float, *, lane: str = "data", success: bool = True,
-            timed_out: bool = False, rejected: bool = False) -> None:
+def observe(
+    elapsed_ms: float,
+    *,
+    lane: str = "data",
+    success: bool = True,
+    timed_out: bool = False,
+    rejected: bool = False,
+) -> None:
     """记录一次 RPC 执行结果（由执行器/调度器调用）。"""
     value = max(0.0, float(elapsed_ms))
     with _lock:

@@ -47,15 +47,9 @@ class GMTradeService:
         self._timeout = getattr(config, "CONNECT_TIMEOUT", 30)
         gm_cfg = getattr(config, "GM", None)
         # 撤单终态对账：原实现固定 4×0.3s（1.2s），晚到的终态会被误判为失败。
-        self._cancel_timeout = float(
-            getattr(gm_cfg, "cancel_reconcile_timeout", 5)
-        )
-        self._cancel_poll_interval = float(
-            getattr(gm_cfg, "cancel_poll_interval", 0.2)
-        )
-        self._cancel_poll_max_interval = float(
-            getattr(gm_cfg, "cancel_poll_max_interval", 1.0)
-        )
+        self._cancel_timeout = float(getattr(gm_cfg, "cancel_reconcile_timeout", 5))
+        self._cancel_poll_interval = float(getattr(gm_cfg, "cancel_poll_interval", 0.2))
+        self._cancel_poll_max_interval = float(getattr(gm_cfg, "cancel_poll_max_interval", 1.0))
 
         self._order_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._order_cache_lock = threading.Lock()
@@ -70,7 +64,9 @@ class GMTradeService:
             raise GMConfigError("GM Token 未配置（JINGNI_GM_TOKEN），已拒绝调用交易接口")
         return self._api
 
-    async def _call(self, function: str, kwargs: Dict[str, Any], timeout: Optional[float] = None) -> Any:
+    async def _call(
+        self, function: str, kwargs: Dict[str, Any], timeout: Optional[float] = None
+    ) -> Any:
         api = self._require_api()
         func = getattr(api, function, None)
         if func is None or not callable(func):
@@ -100,8 +96,8 @@ class GMTradeService:
         position_effect: int = POSITION_EFFECT_OPEN,
         client_order_id: Optional[str] = None,
         *,
-        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
-        ip: str = "",       # T1 审计：来源 IP
+        key_id: str = "",  # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",  # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         if client_order_id:
             cached = self._get_cached(client_order_id)
@@ -130,7 +126,9 @@ class GMTradeService:
 
         canonical = {
             "order_id": str(order_id) if order_id is not None else None,
-            "cl_ord_id": str(order.get("cl_ord_id")) if isinstance(order, dict) and order.get("cl_ord_id") else None,
+            "cl_ord_id": str(order.get("cl_ord_id"))
+            if isinstance(order, dict) and order.get("cl_ord_id")
+            else None,
             "symbol": symbol,
             "side": "buy" if side == 0 else "sell",
             "volume": int(volume),
@@ -160,8 +158,14 @@ class GMTradeService:
         audit_logger.info(
             "place_order key_id=%s ip=%s client_order_id=%s symbol=%s side=%s volume=%s "
             "state=%s order_id=%s",
-            key_id, ip, client_order_id or "", symbol, canonical["side"], volume,
-            canonical["state"], canonical["order_id"],
+            key_id,
+            ip,
+            client_order_id or "",
+            symbol,
+            canonical["side"],
+            volume,
+            canonical["state"],
+            canonical["order_id"],
         )
         return canonical
 
@@ -179,8 +183,12 @@ class GMTradeService:
         return None
 
     async def cancel_order(
-        self, order_id: str, cl_ord_id: Optional[str] = None, *,
-        key_id: str = "", ip: str = "",
+        self,
+        order_id: str,
+        cl_ord_id: Optional[str] = None,
+        *,
+        key_id: str = "",
+        ip: str = "",
     ) -> Dict[str, Any]:
         # gmtrade.order_cancel 只接受 cl_ord_id。先按委托查询把 order_id /
         # 实际 cl_ord_id 统一解析成目标委托；不能把本地幂等键直接当券商
@@ -199,14 +207,19 @@ class GMTradeService:
                 if str(order.get("cl_ord_id")) == str(cl_ord_id):
                     target_order = order
                     break
-            elif str(order.get("order_id")) == str(order_id) or str(order.get("cl_ord_id")) == str(order_id):
+            elif str(order.get("order_id")) == str(order_id) or str(order.get("cl_ord_id")) == str(
+                order_id
+            ):
                 target_order = order
                 break
 
         if target_order is None:
             audit_logger.info(
                 "cancel_order key_id=%s ip=%s target_not_found order_id=%s cl_ord_id=%s",
-                key_id, ip, order_id, cl_ord_id,
+                key_id,
+                ip,
+                order_id,
+                cl_ord_id,
             )
             return {
                 "success": False,
@@ -259,8 +272,14 @@ class GMTradeService:
         audit_logger.info(
             "cancel_order key_id=%s ip=%s order_id=%s cl_ord_id=%s request_success=%s "
             "status=%s confirmed=%s polls=%s",
-            key_id, ip, target_order_id, target_cl_ord_id, request_success, status,
-            confirmed, polls,
+            key_id,
+            ip,
+            target_order_id,
+            target_cl_ord_id,
+            request_success,
+            status,
+            confirmed,
+            polls,
         )
         return {
             "success": success,
@@ -284,9 +303,7 @@ class GMTradeService:
         kwargs = {"account_id": self._account} if self._account else {}
         raw = await self._call("get_cash", kwargs)
         if not isinstance(raw, dict) or not raw:
-            raise GMNotLoggedInError(
-                "GM 交易账户未登录或资金为空，请在掘金终端确认交易账户已连接"
-            )
+            raise GMNotLoggedInError("GM 交易账户未登录或资金为空，请在掘金终端确认交易账户已连接")
         return raw
 
     async def query_positions(self) -> List[Dict[str, Any]]:
@@ -335,7 +352,8 @@ class GMTradeService:
         if persisted is not None:
             with self._order_cache_lock:
                 self._order_cache[client_order_id] = {
-                    "ts": time.monotonic(), "result": dict(persisted),
+                    "ts": time.monotonic(),
+                    "result": dict(persisted),
                 }
         return persisted
 

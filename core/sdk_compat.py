@@ -42,7 +42,15 @@ UPGRADE_HINT = "升级 QMT xtquant SDK 后重启网关，运行时探测会自�
 
 # QMT 支持的 K 线周期（与官方 get_period_list 输出一致）
 QMT_PERIOD_LIST: Tuple[str, ...] = (
-    "tick", "1m", "5m", "15m", "30m", "1h", "1d", "1w", "1M",
+    "tick",
+    "1m",
+    "5m",
+    "15m",
+    "30m",
+    "1h",
+    "1d",
+    "1w",
+    "1M",
 )
 
 
@@ -70,9 +78,7 @@ class MissingSdkEntry:
             "reason": self.reason,
             "policy_blocked": self.policy_blocked,
             "upgrade_hint": (
-                UPGRADE_HINT
-                if not self.derivable and not self.policy_blocked
-                else None
+                UPGRADE_HINT if not self.derivable and not self.policy_blocked else None
             ),
         }
 
@@ -80,116 +86,192 @@ class MissingSdkEntry:
 MISSING_SDK_FUNCTIONS: Tuple[MissingSdkEntry, ...] = (
     # ---------------- xtdata：16 项 ----------------
     MissingSdkEntry(
-        "xtdata", "get_full_kline", STRATEGY_DERIVED, "get_market_data_ex(count=-1)",
+        "xtdata",
+        "get_full_kline",
+        STRATEGY_DERIVED,
+        "get_market_data_ex(count=-1)",
         "用当前 SDK 的 get_market_data_ex 拉取全量历史 K 线",
     ),
     MissingSdkEntry(
-        "xtdata", "download_etf_info", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "download_etf_info",
+        STRATEGY_SDK_ABSENT,
+        None,
         "当前 SDK 未提供 ETF 信息下载接口；get_etf_info 只能按代码查询，无法替代全量下载",
     ),
     MissingSdkEntry(
-        "xtdata", "download_holiday_data", STRATEGY_DERIVED, "get_holidays()",
+        "xtdata",
+        "download_holiday_data",
+        STRATEGY_DERIVED,
+        "get_holidays()",
         "以 get_holidays 触发并返回本地节假日表",
     ),
     MissingSdkEntry(
-        "xtdata", "get_trading_time", STRATEGY_DERIVED, "get_trade_times(stock_code)",
+        "xtdata",
+        "get_trading_time",
+        STRATEGY_DERIVED,
+        "get_trade_times(stock_code)",
         "当前 SDK 的交易时段接口名为 get_trade_times",
     ),
     MissingSdkEntry(
-        "xtdata", "get_ipo_info", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "get_ipo_info",
+        STRATEGY_SDK_ABSENT,
+        None,
         "当前 SDK 没有新股信息数据源；交易侧 query_ipo_data 只覆盖已登录账户的申购额度",
     ),
     MissingSdkEntry(
-        "xtdata", "get_period_list", STRATEGY_DERIVED, "静态周期表",
+        "xtdata",
+        "get_period_list",
+        STRATEGY_DERIVED,
+        "静态周期表",
         "周期集合是 QMT 协议常量，不依赖运行时",
     ),
     MissingSdkEntry(
-        "xtdata", "get_data_dir", STRATEGY_DERIVED, "init_data_dir()",
+        "xtdata",
+        "get_data_dir",
+        STRATEGY_DERIVED,
+        "init_data_dir()",
         "init_data_dir 返回当前数据目录，可忠实替代",
     ),
     MissingSdkEntry(
-        "xtdata", "create_sector_folder", STRATEGY_DERIVED, "网关侧命名空间校验",
+        "xtdata",
+        "create_sector_folder",
+        STRATEGY_DERIVED,
+        "网关侧命名空间校验",
         "QMT 板块以“文件夹/板块名”命名，文件夹本身无需服务端对象",
     ),
     MissingSdkEntry(
-        "xtdata", "create_sector", STRATEGY_DERIVED, "add_sector(sector_name, stock_list)",
+        "xtdata",
+        "create_sector",
+        STRATEGY_DERIVED,
+        "add_sector(sector_name, stock_list)",
         "当前 SDK 的板块创建函数名为 add_sector",
     ),
     MissingSdkEntry(
-        "xtdata", "remove_stock_from_sector", STRATEGY_DERIVED,
+        "xtdata",
+        "remove_stock_from_sector",
+        STRATEGY_DERIVED,
         "get_stock_list_in_sector + remove_sector/add_sector",
         "先读板块成分，剔除目标标的后重建板块",
     ),
     MissingSdkEntry(
-        "xtdata", "reset_sector", STRATEGY_DERIVED, "remove_sector + add_sector",
+        "xtdata",
+        "reset_sector",
+        STRATEGY_DERIVED,
+        "remove_sector + add_sector",
         "重置等价于删除后按给定成分重建",
     ),
     MissingSdkEntry(
-        "xtdata", "subscribe_formula", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "subscribe_formula",
+        STRATEGY_SDK_ABSENT,
+        None,
         "公式订阅依赖 SDK 公式引擎，当前 SDK 未暴露该 API",
     ),
     MissingSdkEntry(
-        "xtdata", "unsubscribe_formula", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "unsubscribe_formula",
+        STRATEGY_SDK_ABSENT,
+        None,
         "公式订阅依赖 SDK 公式引擎，当前 SDK 未暴露该 API",
     ),
     MissingSdkEntry(
-        "xtdata", "call_formula", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "call_formula",
+        STRATEGY_SDK_ABSENT,
+        None,
         "公式计算依赖 SDK 公式引擎，当前 SDK 未暴露该 API",
     ),
     MissingSdkEntry(
-        "xtdata", "call_formula_batch", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "call_formula_batch",
+        STRATEGY_SDK_ABSENT,
+        None,
         "公式批量计算依赖 SDK 公式引擎，当前 SDK 未暴露该 API",
     ),
     MissingSdkEntry(
-        "xtdata", "generate_index_data", STRATEGY_SDK_ABSENT, None,
+        "xtdata",
+        "generate_index_data",
+        STRATEGY_SDK_ABSENT,
+        None,
         "自定义指数生成依赖 SDK 服务端能力，当前 SDK 未暴露该 API",
     ),
     # ---------------- xttrader：10 项 ----------------
     MissingSdkEntry(
-        "xttrader", "query_position_statistics", STRATEGY_DERIVED,
+        "xttrader",
+        "query_position_statistics",
+        STRATEGY_DERIVED,
         "query_stock_positions 聚合",
         "按持仓明细聚合数量、成本与市值",
     ),
     MissingSdkEntry(
-        "xttrader", "query_com_fund", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_com_fund",
+        STRATEGY_SDK_ABSENT,
+        None,
         "信用账户资金查询；网关只支持普通股票账户，当前 SDK 也未提供该 API",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "query_com_position", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_com_position",
+        STRATEGY_SDK_ABSENT,
+        None,
         "信用账户持仓查询；网关只支持普通股票账户，当前 SDK 也未提供该 API",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "query_data", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_data",
+        STRATEGY_SDK_ABSENT,
+        None,
         "通用数据查询的语义随券商版本变化，无法用现有查询安全替代",
     ),
     MissingSdkEntry(
-        "xttrader", "query_bank_info", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_bank_info",
+        STRATEGY_SDK_ABSENT,
+        None,
         "银证转账信息属于资金划转域，当前 SDK 未提供且不在网关开放范围",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "query_bank_amount", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_bank_amount",
+        STRATEGY_SDK_ABSENT,
+        None,
         "银证转账额度属于资金划转域，当前 SDK 未提供且不在网关开放范围",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "query_bank_transfer_stream", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "query_bank_transfer_stream",
+        STRATEGY_SDK_ABSENT,
+        None,
         "银证转账流水属于资金划转域，当前 SDK 未提供且不在网关开放范围",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "query_secu_account", STRATEGY_DERIVED, "query_account_infos()",
+        "xttrader",
+        "query_secu_account",
+        STRATEGY_DERIVED,
+        "query_account_infos()",
         "账户信息接口已存在，按账户号过滤即可",
     ),
     MissingSdkEntry(
-        "xttrader", "smt_query_quoter", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "smt_query_quoter",
+        STRATEGY_SDK_ABSENT,
+        None,
         "SMT 协议报价查询；SMT 交易链未实现，当前 SDK 未提供该 API",
         policy_blocked=True,
     ),
     MissingSdkEntry(
-        "xttrader", "smt_query_compact", STRATEGY_SDK_ABSENT, None,
+        "xttrader",
+        "smt_query_compact",
+        STRATEGY_SDK_ABSENT,
+        None,
         "SMT 协议合约查询；SMT 交易链未实现，当前 SDK 未提供该 API",
         policy_blocked=True,
     ),
@@ -310,7 +392,7 @@ def compat_create_sector_folder(xtdata: Any = None, folder_name: str = "") -> Di
     name = (folder_name or "").strip()
     if not name:
         raise ValueError("folder_name 不能为空")
-    if any(ch in name for ch in "/\\:*?\"<>|"):
+    if any(ch in name for ch in '/\\:*?"<>|'):
         raise ValueError("folder_name 含非法字符")
     return {"folder": name, "created": True}
 
@@ -374,19 +456,13 @@ def compat_query_position_statistics(trader: Any, account: Any = None) -> Dict[s
         if symbol:
             symbols.append(str(symbol))
 
-        volume = _to_float(_field(
-            row, ("volume", "total_volume", "TotalVol", "m_nVolume"), 0
-        ))
+        volume = _to_float(_field(row, ("volume", "total_volume", "TotalVol", "m_nVolume"), 0))
         total_volume += int(volume)
 
-        cost = _to_float(_field(
-            row, ("open_price", "cost", "avg_price", "Cbj", "m_dOpenPrice"), 0
-        ))
+        cost = _to_float(_field(row, ("open_price", "cost", "avg_price", "Cbj", "m_dOpenPrice"), 0))
         total_cost += cost * volume
 
-        market_value = _field(
-            row, ("market_value", "MarketValue", "m_dMarketValue")
-        )
+        market_value = _field(row, ("market_value", "MarketValue", "m_dMarketValue"))
         if market_value is not None:
             total_market_value += _to_float(market_value, 0.0)
 
@@ -407,7 +483,8 @@ def compat_query_secu_account(trader: Any, account: Any = None) -> List[Any]:
     if not target:
         return infos
     return [
-        row for row in infos
+        row
+        for row in infos
         if str(_field(row, ("account_id", "account", "AccountID"), "")) == target
     ]
 
@@ -417,11 +494,7 @@ def _account_id(account: Any) -> Optional[str]:
         return None
     if isinstance(account, (str, int)):
         return str(account)
-    return str(
-        getattr(account, "account_id", None)
-        or getattr(account, "account", None)
-        or account
-    )
+    return str(getattr(account, "account_id", None) or getattr(account, "account", None) or account)
 
 
 _XT_DATA_HANDLERS: Dict[str, Callable[..., Any]] = {
@@ -475,9 +548,7 @@ class _CompatProxy:
             handlers = object.__getattribute__(self, "_handlers")
             handler = handlers.get(name)
             if handler is None:
-                raise AttributeError(
-                    f"{type(target).__name__} 与兼容层均未提供 {name}"
-                ) from None
+                raise AttributeError(f"{type(target).__name__} 与兼容层均未提供 {name}") from None
             return functools.partial(handler, target)
 
     def __dir__(self) -> List[str]:

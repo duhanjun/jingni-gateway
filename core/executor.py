@@ -73,9 +73,7 @@ def normalize_timeout(
     if timeout != timeout:  # NaN
         raise ValueError("非法超时值: NaN")
     if timeout < minimum:
-        logger.warning(
-            "超时值 %.2fs 小于下限，按 %.2fs 处理", timeout, minimum
-        )
+        logger.warning("超时值 %.2fs 小于下限，按 %.2fs 处理", timeout, minimum)
         return minimum
     if timeout > MAX_TIMEOUT:
         logger.warning("超时值 %.2fs 超过上限，按 %.0fs 处理", timeout, MAX_TIMEOUT)
@@ -101,7 +99,8 @@ def _capacity_for(key: Tuple[str, str]) -> int:
         default = int(getattr(config, "EXECUTOR_QUEUE_CAPACITY", DEFAULT_QUEUE_CAPACITY))
         capacity = (
             int(getattr(config, "EXECUTOR_TRADE_QUEUE_CAPACITY", default))
-            if key[1] == "trade" else default
+            if key[1] == "trade"
+            else default
         )
     except (ImportError, TypeError, ValueError):  # pragma: no cover - 配置缺失兜底
         capacity = DEFAULT_QUEUE_CAPACITY
@@ -132,9 +131,7 @@ class BoundedSerialExecutor:
         self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=self.capacity)
         self._shutdown = False
         self._state_lock = threading.Lock()
-        self._worker = threading.Thread(
-            target=self._run, name=f"rpc-{module}-{lane}", daemon=True
-        )
+        self._worker = threading.Thread(target=self._run, name=f"rpc-{module}-{lane}", daemon=True)
         self._worker.start()
 
     def depth(self) -> int:
@@ -195,9 +192,7 @@ def get_executor(module: str, lane: str = "data") -> BoundedSerialExecutor:
         if executor is None:
             executor = BoundedSerialExecutor(key[0], key[1], _capacity_for(key))
             _executors[key] = executor
-            logger.debug(
-                "已创建有界执行器: %s/%s (capacity=%s)", key[0], key[1], executor.capacity
-            )
+            logger.debug("已创建有界执行器: %s/%s (capacity=%s)", key[0], key[1], executor.capacity)
         return executor
 
 
@@ -269,6 +264,7 @@ async def run_module_call(
 
 def _with_tdx_sdk_lock(call: Callable[[], Any]) -> Callable[[], Any]:
     """T3 可选：用进程级互斥锁保证 tqcenter 单线程调用。"""
+
     def wrapped():
         with _tdx_sdk_lock:
             return call()

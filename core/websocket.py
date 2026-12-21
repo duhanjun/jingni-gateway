@@ -79,7 +79,7 @@ class ConnectionManager:
         client_id: str,
         api_key: str,
         expected_api_key: str,
-        auto_reconnect: bool = False
+        auto_reconnect: bool = False,
     ) -> bool:
         """
         接受 WebSocket 连接。
@@ -95,8 +95,10 @@ class ConnectionManager:
             连接成功返回 True，否则返回 False
         """
         try:
-            if not expected_api_key or not api_key or not hmac.compare_digest(
-                api_key, expected_api_key
+            if (
+                not expected_api_key
+                or not api_key
+                or not hmac.compare_digest(api_key, expected_api_key)
             ):
                 await websocket.close(code=4001, reason="Invalid API Key")
                 return False
@@ -127,23 +129,26 @@ class ConnectionManager:
             self._client_metadata[client_id] = {
                 "connected_at": datetime.now(),
                 "auto_reconnect": auto_reconnect,
-                "message_count": 0
+                "message_count": 0,
             }
 
             if auto_reconnect:
-                self._reconnect_tokens[client_id] = (
-                    f"token_{client_id}_{datetime.now().timestamp()}"
-                )
+                self._reconnect_tokens[
+                    client_id
+                ] = f"token_{client_id}_{datetime.now().timestamp()}"
 
             logger.info(f"客户端 {client_id} WebSocket 已连接")
 
-            await self.send_to_client(client_id, {
-                "type": "connected",
-                "client_id": client_id,
-                "timestamp": datetime.now().isoformat(),
-                "message": "欢迎使用量化数据网关",
-                "reconnect_token": self._reconnect_tokens.get(client_id)
-            })
+            await self.send_to_client(
+                client_id,
+                {
+                    "type": "connected",
+                    "client_id": client_id,
+                    "timestamp": datetime.now().isoformat(),
+                    "message": "欢迎使用量化数据网关",
+                    "reconnect_token": self._reconnect_tokens.get(client_id),
+                },
+            )
 
             return True
         except Exception as e:
@@ -225,8 +230,7 @@ class ConnectionManager:
                 1 for task in self._dispatcher_tasks.get(client_id, set()) if not task.done()
             )
         return sum(
-            1 for tasks in self._dispatcher_tasks.values()
-            for task in tasks if not task.done()
+            1 for tasks in self._dispatcher_tasks.values() for task in tasks if not task.done()
         )
 
     async def send_to_client(self, client_id: str, message: dict) -> bool:
@@ -257,11 +261,7 @@ class ConnectionManager:
             self.disconnect(client_id)
             return False
 
-    async def broadcast(
-        self,
-        message: dict,
-        target_clients: Optional[List[str]] = None
-    ):
+    async def broadcast(self, message: dict, target_clients: Optional[List[str]] = None):
         """
         向多个客户端广播消息。
 
@@ -305,8 +305,9 @@ class ConnectionManager:
         if client_id in self._subscriptions:
             if sub_type in self._subscriptions[client_id]:
                 self._subscriptions[client_id][sub_type] = [
-                    sub for sub in self._subscriptions[client_id][sub_type]
-                    if sub.get('id') != sub_id
+                    sub
+                    for sub in self._subscriptions[client_id][sub_type]
+                    if sub.get("id") != sub_id
                 ]
 
     def _cleanup_subscriptions(self, client_id: str):
@@ -319,10 +320,11 @@ class ConnectionManager:
         if client_id in self._subscriptions:
             for sub_type, subs in self._subscriptions[client_id].items():
                 for sub in subs:
-                    if 'seq' in sub and sub_type == 'quote':
+                    if "seq" in sub and sub_type == "quote":
                         try:
                             from xtquant import xtdata
-                            xtdata.unsubscribe_quote(sub['seq'])
+
+                            xtdata.unsubscribe_quote(sub["seq"])
                             logger.info(f"取消订阅: {sub['seq']}")
                         except Exception as e:
                             logger.error(f"取消订阅失败: {e}")
@@ -330,10 +332,7 @@ class ConnectionManager:
             self._subscriptions[client_id] = {}
 
     def get_subscribed_clients(
-        self,
-        sub_type: str,
-        filter_key: str = None,
-        filter_value: Any = None
+        self, sub_type: str, filter_key: str = None, filter_value: Any = None
     ) -> List[str]:
         """
         获取订阅了特定类型的客户端列表。
@@ -372,8 +371,7 @@ class ConnectionManager:
             while client_id in self._active_connections:
                 try:
                     message = await asyncio.wait_for(
-                        self._message_queues[client_id].get(),
-                        timeout=self._heartbeat_interval
+                        self._message_queues[client_id].get(), timeout=self._heartbeat_interval
                     )
                     await self.send_to_client(client_id, message)
                 except asyncio.TimeoutError:
@@ -383,7 +381,8 @@ class ConnectionManager:
                         if stale > self._heartbeat_interval * 2:
                             logger.warning(
                                 "客户端 %s 心跳超时（%.1fs），关闭连接",
-                                client_id, stale,
+                                client_id,
+                                stale,
                             )
                             try:
                                 await self._active_connections[client_id].close(
@@ -394,10 +393,9 @@ class ConnectionManager:
                             self.disconnect(client_id)
                             break
 
-                    await self.send_to_client(client_id, {
-                        "type": "ping",
-                        "timestamp": datetime.now().isoformat()
-                    })
+                    await self.send_to_client(
+                        client_id, {"type": "ping", "timestamp": datetime.now().isoformat()}
+                    )
                 except Exception as e:
                     logger.error(f"消息分发错误: {e}")
                     break
@@ -422,10 +420,10 @@ class ConnectionManager:
                     "connected_at": meta["connected_at"].isoformat(),
                     "auto_reconnect": meta["auto_reconnect"],
                     "message_count": meta["message_count"],
-                    "subscriptions": len(self._subscriptions.get(client_id, {}))
+                    "subscriptions": len(self._subscriptions.get(client_id, {})),
                 }
                 for client_id, meta in self._client_metadata.items()
-            }
+            },
         }
 
     @property
@@ -453,7 +451,9 @@ class WebSocketCallbackHandler:
         >>> callback = handler.create_quote_callback("client1", "000001.SZ", "tick")
     """
 
-    def __init__(self, manager: ConnectionManager, loop: Optional[asyncio.AbstractEventLoop] = None):
+    def __init__(
+        self, manager: ConnectionManager, loop: Optional[asyncio.AbstractEventLoop] = None
+    ):
         """
         初始化回调处理器。
 
@@ -505,6 +505,7 @@ class WebSocketCallbackHandler:
         返回：
             行情数据回调函数
         """
+
         def callback(datas):
             """行情数据回调。"""
             try:
@@ -516,7 +517,7 @@ class WebSocketCallbackHandler:
                         "stock_code": code,
                         "period": period,
                         "data": self._serialize_data(data),
-                        "timestamp": datetime.now().isoformat()
+                        "timestamp": datetime.now().isoformat(),
                     }
 
                     if self._enqueue(client_id, message):
@@ -537,6 +538,7 @@ class WebSocketCallbackHandler:
         返回：
             交易事件回调函数
         """
+
         def callback(data):
             """交易回调。"""
             try:
@@ -545,7 +547,7 @@ class WebSocketCallbackHandler:
                     "subscription_type": "trade",
                     "event_type": callback_type,
                     "data": self._serialize_data(data),
-                    "timestamp": datetime.now().isoformat()
+                    "timestamp": datetime.now().isoformat(),
                 }
 
                 if self._enqueue(client_id, message):
@@ -566,4 +568,5 @@ class WebSocketCallbackHandler:
             可 JSON 序列化的数据
         """
         from providers.base import serialize_data
+
         return serialize_data(data)

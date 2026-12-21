@@ -50,7 +50,11 @@ class GMTradeProxy:
 
     @property
     def available(self) -> bool:
-        return bool(self._python_path and os.path.exists(self._python_path) and os.path.exists(self._bridge_script))
+        return bool(
+            self._python_path
+            and os.path.exists(self._python_path)
+            and os.path.exists(self._bridge_script)
+        )
 
     def _start(self) -> None:
         if self._process is not None and self._process.poll() is None:

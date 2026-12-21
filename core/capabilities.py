@@ -57,37 +57,37 @@ SUPPORTED_RPC_OVERRIDES: Dict[Tuple[str, str], frozenset] = {
 
 OVERRIDE_REASONS: Dict[Tuple[str, str], str] = {
     ("gm", "gmtrade"): (
-        "GM 交易面只支持 get_cash/get_position/get_orders 三个查询；"
-        "下单/撤单走 /trade/*；信用、期权、基金、IPO、债券、算法单等未实现"
+        "GM 交易面只支持 get_cash/get_position/get_orders 三个查询；" "下单/撤单走 /trade/*；信用、期权、基金、IPO、债券、算法单等未实现"
     ),
 }
 
 # 交易写操作：不在通用 RPC 中开放，必须走类型化端点。
 TYPED_ONLY_FUNCTIONS: Dict[Tuple[str, str], frozenset] = {
     ("xtquant", "xttrader"): frozenset({"order_stock", "cancel_order_stock"}),
-    ("gm", "gmtrade"): frozenset({
-        "order_volume", "order_value", "order_percent",
-        "order_target_volume", "order_target_value", "order_target_percent",
-        "order_batch", "order_cancel", "order_cancel_all", "order_close_all",
-    }),
+    ("gm", "gmtrade"): frozenset(
+        {
+            "order_volume",
+            "order_value",
+            "order_percent",
+            "order_target_volume",
+            "order_target_value",
+            "order_target_percent",
+            "order_batch",
+            "order_cancel",
+            "order_cancel_all",
+            "order_close_all",
+        }
+    ),
     ("tdxquant", "tdxtrade"): frozenset({"order_stock", "cancel_order_stock"}),
 }
 
 TYPED_ONLY_REASONS: Dict[Tuple[str, str], str] = {
-    ("xtquant", "xtdata"): (
-        "T2：高危/状态改写函数已移出通用 RPC 面，见 unsupported 区"
-    ),
+    ("xtquant", "xtdata"): ("T2：高危/状态改写函数已移出通用 RPC 面，见 unsupported 区"),
     ("xtquant", "xttrader"): (
-        "下单/撤单只允许走 /api/v1/xtquant/trade/order|cancel；"
-        "T2 高危函数已移出通用 RPC 面，见 unsupported 区"
+        "下单/撤单只允许走 /api/v1/xtquant/trade/order|cancel；" "T2 高危函数已移出通用 RPC 面，见 unsupported 区"
     ),
-    ("gm", "gmtrade"): (
-        "GM 只提供 order_volume/order_cancel 类型化端点；"
-        "其他 order_* 未实现，且不允许走通用 RPC"
-    ),
-    ("tdxquant", "tdxtrade"): (
-        "TDX 交易不开放通用 RPC；查询和下单/撤单都走 /api/v1/tdxquant/trade/*"
-    ),
+    ("gm", "gmtrade"): ("GM 只提供 order_volume/order_cancel 类型化端点；" "其他 order_* 未实现，且不允许走通用 RPC"),
+    ("tdxquant", "tdxtrade"): ("TDX 交易不开放通用 RPC；查询和下单/撤单都走 /api/v1/tdxquant/trade/*"),
 }
 
 # 明确不支持、且不在白名单里的函数。它们不会出现在 /rpc/methods，
@@ -143,8 +143,11 @@ KNOWN_UNSUPPORTED: Dict[Tuple[str, str], Dict[str, str]] = {
 TYPED_TRADE: Dict[str, Dict[str, Any]] = {
     "xtquant": {
         "operations": [
-            "order_stock", "cancel_order_stock",
-            "query_stock_asset", "query_stock_orders", "query_stock_positions",
+            "order_stock",
+            "cancel_order_stock",
+            "query_stock_asset",
+            "query_stock_orders",
+            "query_stock_positions",
         ],
         "endpoints": [
             "/api/v1/xtquant/trade/order",
@@ -160,8 +163,11 @@ TYPED_TRADE: Dict[str, Dict[str, Any]] = {
     },
     "gm": {
         "operations": [
-            "order_volume", "order_cancel",
-            "get_cash", "get_position", "get_orders",
+            "order_volume",
+            "order_cancel",
+            "get_cash",
+            "get_position",
+            "get_orders",
         ],
         "endpoints": [
             "/api/v1/gm/trade/order",
@@ -177,8 +183,11 @@ TYPED_TRADE: Dict[str, Dict[str, Any]] = {
     },
     "tdxquant": {
         "operations": [
-            "order_stock", "cancel_order_stock",
-            "query_stock_asset", "query_stock_orders", "query_stock_positions",
+            "order_stock",
+            "cancel_order_stock",
+            "query_stock_asset",
+            "query_stock_orders",
+            "query_stock_positions",
         ],
         "endpoints": [
             "/api/v1/tdxquant/trade/order",
@@ -243,9 +252,7 @@ def evaluate_rpc(
         )
 
     if function in TYPED_ONLY_FUNCTIONS.get((provider, module), frozenset()):
-        return UNSUPPORTED, TYPED_ONLY_REASONS.get(
-            (provider, module), "交易写操作只允许走类型化端点"
-        )
+        return UNSUPPORTED, TYPED_ONLY_REASONS.get((provider, module), "交易写操作只允许走类型化端点")
 
     known_reason = KNOWN_UNSUPPORTED.get((provider, module), {}).get(function)
     if known_reason:
@@ -265,9 +272,7 @@ def evaluate_rpc(
 
     override = SUPPORTED_RPC_OVERRIDES.get((provider, module))
     if override is not None and function not in override:
-        return UNSUPPORTED, OVERRIDE_REASONS.get(
-            (provider, module), "该 provider 未实现此函数"
-        )
+        return UNSUPPORTED, OVERRIDE_REASONS.get((provider, module), "该 provider 未实现此函数")
 
     if probe is not None:
         exists = probe(function)
@@ -276,9 +281,7 @@ def evaluate_rpc(
             if entry is not None:
                 if not entry.derivable:
                     return RUNTIME_MISSING, f"{entry.reason}；{UPGRADE_HINT}"
-                return RUNTIME_MISSING, (
-                    f"兼容实现依赖的 {entry.derivation} 不可用；{UPGRADE_HINT}"
-                )
+                return RUNTIME_MISSING, (f"兼容实现依赖的 {entry.derivation} 不可用；{UPGRADE_HINT}")
             return RUNTIME_MISSING, f"当前运行时模块未提供 {module}.{function}"
 
     return SUPPORTED, None
@@ -309,13 +312,13 @@ def resolve_module(
     for function in sorted(TYPED_ONLY_FUNCTIONS.get((provider, module), frozenset())):
         if function in seen:
             continue
-        unsupported.append(Capability(
-            function,
-            UNSUPPORTED,
-            TYPED_ONLY_REASONS.get(
-                (provider, module), "交易写操作只允许走类型化端点"
-            ),
-        ))
+        unsupported.append(
+            Capability(
+                function,
+                UNSUPPORTED,
+                TYPED_ONLY_REASONS.get((provider, module), "交易写操作只允许走类型化端点"),
+            )
+        )
         seen.add(function)
 
     # 已知不支持、且不在白名单的函数。
@@ -343,10 +346,7 @@ def evaluate_ws_module(provider: str, module: str) -> Tuple[str, Optional[str]]:
 
     if module not in WS_EXPOSED_MODULES.get(provider, ()):
         if provider == "tdxquant":
-            return UNSUPPORTED, (
-                "TDX 没有 WebSocket RPC，请使用 HTTP "
-                "/api/v1/tdxquant/rpc/execute"
-            )
+            return UNSUPPORTED, ("TDX 没有 WebSocket RPC，请使用 HTTP " "/api/v1/tdxquant/rpc/execute")
         return UNSUPPORTED, "该模块不开放 WebSocket RPC"
 
     return SUPPORTED, None
@@ -403,7 +403,8 @@ def build_capability_snapshot(
             # 只有拿到运行时探测结果时才敢标记 compat；没有探测时
             # 白名单里的函数一律按“声明”处理，不能宣称兼容层已生效。
             compat_names = [
-                function for function in result.supported
+                function
+                for function in result.supported
                 if probe is not None and _compat_active(module, function, module_ref)
             ]
             if compat_names:

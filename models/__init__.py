@@ -10,4 +10,4 @@
 
 from .common import RpcExecuteRequest, SymbolConvertRequest
 
-__all__ = ['RpcExecuteRequest', 'SymbolConvertRequest']
+__all__ = ["RpcExecuteRequest", "SymbolConvertRequest"]

@@ -44,9 +44,9 @@ _gm_trade_service = None
 def get_gm_provider():
     """
     获取 GM 提供者实例。
-    
+
     使用单例模式，确保全局只有一个提供者实例。
-    
+
     返回：
         GMProvider 实例
     """
@@ -54,6 +54,7 @@ def get_gm_provider():
     if _gm_provider_instance is None:
         from providers.gm_provider import GMProvider
         from config import config
+
         _gm_provider_instance = GMProvider(config)
         _gm_provider_instance.initialize()
     return _gm_provider_instance
@@ -62,7 +63,7 @@ def get_gm_provider():
 def set_gm_provider(provider):
     """
     设置 GM 提供者实例。
-    
+
     参数：
         provider: GMProvider 实例
     """
@@ -75,6 +76,7 @@ def get_gm_trade_service() -> GMTradeService:
     global _gm_trade_service
     if _gm_trade_service is None:
         from config import config
+
         provider = get_gm_provider()
         _gm_trade_service = GMTradeService(
             provider.get_module_reference("gmtrade"),
@@ -139,7 +141,7 @@ def _trade_error(message: str, code: str) -> Dict[str, Any]:
 async def gm_root():
     """
     GM 服务根端点。
-    
+
     返回：
         服务基本信息
     """
@@ -156,7 +158,7 @@ async def gm_root():
 async def get_gm_status():
     """
     获取 GM 服务状态。
-    
+
     返回：
         服务状态信息
     """
@@ -173,7 +175,7 @@ async def get_gm_status():
 async def health_check():
     """
     健康检查端点。
-    
+
     返回：
         健康状态
     """
@@ -187,16 +189,13 @@ async def health_check():
 
 
 @router.get("/rpc/methods")
-async def get_rpc_methods(
-    module: Optional[str] = None,
-    api_key: str = Depends(get_api_key)
-):
+async def get_rpc_methods(module: Optional[str] = None, api_key: str = Depends(get_api_key)):
     """
     获取可用的 GM RPC 方法。
-    
+
     参数：
         module: 可选的模块名称过滤
-    
+
     返回：
         可用方法列表及其签名和文档
     """
@@ -235,21 +234,27 @@ async def get_rpc_methods(
                     for param_name, param in sig.parameters.items():
                         param_info = {
                             "name": param_name,
-                            "default": str(param.default) if param.default != inspect.Parameter.empty else None,
-                            "annotation": str(param.annotation) if param.annotation != inspect.Parameter.empty else None
+                            "default": str(param.default)
+                            if param.default != inspect.Parameter.empty
+                            else None,
+                            "annotation": str(param.annotation)
+                            if param.annotation != inspect.Parameter.empty
+                            else None,
                         }
                         parameters.append(param_info)
 
                     docstring = inspect.getdoc(func)
                     signature_str = f"{func_name}{str(sig)}"
 
-                    all_methods.append({
-                        "name": func_name,
-                        "module": mod_name,
-                        "signature": signature_str,
-                        "docstring": docstring[:500] if docstring else None,
-                        "parameters": parameters
-                    })
+                    all_methods.append(
+                        {
+                            "name": func_name,
+                            "module": mod_name,
+                            "signature": signature_str,
+                            "docstring": docstring[:500] if docstring else None,
+                            "parameters": parameters,
+                        }
+                    )
                 except Exception as e:
                     logger.warning(f"获取方法 {mod_name}.{func_name} 失败: {e}")
                     continue
@@ -259,7 +264,7 @@ async def get_rpc_methods(
             "provider": "gm",
             "modules": modules_to_check,
             "methods": all_methods,
-            "count": len(all_methods)
+            "count": len(all_methods),
         }
     except HTTPException:
         raise
@@ -282,7 +287,7 @@ async def get_rpc_whitelist(api_key: str = Depends(get_api_key)):
         "success": True,
         "provider": "gm",
         "whitelist": snapshot["rpc"]["supported"],
-        "message": "只有 supported 中的函数可以通过 RPC 调用；unsupported 见 /rpc/capabilities"
+        "message": "只有 supported 中的函数可以通过 RPC 调用；unsupported 见 /rpc/capabilities",
     }
 
 
@@ -295,25 +300,18 @@ async def get_gm_capabilities(api_key: str = Depends(get_api_key)):
 
 
 @router.post("/rpc/execute")
-async def execute_rpc(
-    request: RpcExecuteRequest,
-    api_key: str = Depends(get_api_key)
-):
+async def execute_rpc(request: RpcExecuteRequest, api_key: str = Depends(get_api_key)):
     """
     执行 GM RPC 调用。
-    
+
     参数：
         request: RPC 执行请求
-    
+
     返回：
         执行结果
     """
     result = await _execute_gm_rpc_call(
-        request.module,
-        request.function,
-        request.args,
-        request.kwargs,
-        request.timeout
+        request.module, request.function, request.args, request.kwargs, request.timeout
     )
     return result
 
@@ -364,6 +362,7 @@ def _normalize_gm_kwargs(module: str, function: str, kwargs: Dict[str, Any]) -> 
         if not normalized.get("account_id"):
             try:
                 from config import config
+
                 account_id = getattr(getattr(config, "GM", None), "account_id", "")
                 if account_id:
                     normalized["account_id"] = account_id
@@ -384,8 +383,11 @@ def _gm_adapter():
         return provider.get_module_reference(mod)
 
     def _build(mod, fn, call_args, call_kwargs, func):
-        return func, call_args, call_kwargs, (
-            lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")
+        return (
+            func,
+            call_args,
+            call_kwargs,
+            (lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")),
         )
 
     return RpcAdapter(
@@ -403,11 +405,7 @@ def _gm_adapter():
 
 
 async def _execute_gm_rpc_call(
-    module: str,
-    function: str,
-    args: list,
-    kwargs: dict,
-    timeout: int = 30
+    module: str, function: str, args: list, kwargs: dict, timeout: int = 30
 ) -> dict:
     """T9：兼容别名；原重复实现已收敛到 core.rpc_dispatch.dispatch_rpc。"""
     from core.rpc_dispatch import dispatch_rpc

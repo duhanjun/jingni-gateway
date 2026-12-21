@@ -121,8 +121,8 @@ class TdxTradeService:
         notify: int = 0,
         client_order_id: Optional[str] = None,
         *,
-        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
-        ip: str = "",       # T1 审计：来源 IP
+        key_id: str = "",  # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",  # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         if client_order_id:
             cached = self._get_cached_order(client_order_id)
@@ -132,7 +132,11 @@ class TdxTradeService:
                 audit_logger.info(
                     "place_order replay key_id=%s ip=%s client_order_id=%s order_id=%s "
                     "state=%s reconciled=%s",
-                    key_id, ip, client_order_id, replay.get("order_id"), replay.get("state"),
+                    key_id,
+                    ip,
+                    client_order_id,
+                    replay.get("order_id"),
+                    replay.get("state"),
                     replay.get("pending_reconciled", False),
                 )
                 return replay
@@ -160,8 +164,15 @@ class TdxTradeService:
         audit_logger.info(
             "place_order key_id=%s ip=%s client_order_id=%s stock=%s side=%s volume=%s "
             "price=%s state=%s order_id=%s raw=%s",
-            key_id, ip, client_order_id or "", stock_code, result.get("side"),
-            order_volume, price, result.get("state"), result.get("order_id"),
+            key_id,
+            ip,
+            client_order_id or "",
+            stock_code,
+            result.get("side"),
+            order_volume,
+            price,
+            result.get("state"),
+            result.get("order_id"),
             result.get("raw_value"),
         )
         return result
@@ -189,22 +200,25 @@ class TdxTradeService:
             # 查询不可用时退回缓存快照，由调用方稍后重试。
             audit_logger.warning(
                 "pending replay reconcile failed client_order_id=%s: %s",
-                client_order_id, exc,
+                client_order_id,
+                exc,
             )
             return replay
         if order is None:
             return replay
 
-        replay.update({
-            "order_id": str(order.get("order_id")),
-            "status": order.get("status"),
-            "status_text": order.get("status_text"),
-            "order_price": order.get("order_price"),
-            "order_volume": order.get("order_volume"),
-            "filled_price": order.get("filled_price"),
-            "filled_volume": order.get("filled_volume"),
-            "raw": order.get("raw") or replay.get("raw"),
-        })
+        replay.update(
+            {
+                "order_id": str(order.get("order_id")),
+                "status": order.get("status"),
+                "status_text": order.get("status_text"),
+                "order_price": order.get("order_price"),
+                "order_volume": order.get("order_volume"),
+                "filled_price": order.get("filled_price"),
+                "filled_volume": order.get("filled_volume"),
+                "raw": order.get("raw") or replay.get("raw"),
+            }
+        )
         if cached.get("state") == "pending_confirm":
             replay["state"] = "accepted"
             replay["pending_reconciled"] = True
@@ -406,9 +420,16 @@ class TdxTradeService:
                 last_order = await self._find_order(order_id)
                 if self._is_terminal(last_order):
                     return await self._cancel_result(
-                        stock_code, order_id, before, last_raw, "confirmed",
-                        last_order, polls, attempts,
-                        key_id=key_id, ip=ip,
+                        stock_code,
+                        order_id,
+                        before,
+                        last_raw,
+                        "confirmed",
+                        last_order,
+                        polls,
+                        attempts,
+                        key_id=key_id,
+                        ip=ip,
                     )
                 if time.monotonic() >= deadline:
                     break
@@ -421,17 +442,30 @@ class TdxTradeService:
                     last_order = await self._find_order(order_id)
                     if self._is_terminal(last_order):
                         return await self._cancel_result(
-                            stock_code, order_id, before, last_raw, "confirmed",
-                            last_order, polls, attempts,
+                            stock_code,
+                            order_id,
+                            before,
+                            last_raw,
+                            "confirmed",
+                            last_order,
+                            polls,
+                            attempts,
                         )
                     await asyncio.sleep(self._poll_interval)
                 break
 
         state = "pending" if last_order else "failed"
         return await self._cancel_result(
-            stock_code, order_id, before, last_raw, state,
-            last_order, polls, attempts,
-            key_id=key_id, ip=ip,
+            stock_code,
+            order_id,
+            before,
+            last_raw,
+            state,
+            last_order,
+            polls,
+            attempts,
+            key_id=key_id,
+            ip=ip,
         )
 
     async def _find_order(self, order_id: str) -> Optional[Dict[str, Any]]:
@@ -481,8 +515,15 @@ class TdxTradeService:
         audit_logger.info(
             "cancel_order key_id=%s ip=%s stock=%s order_id=%s attempts=%s raw_value=%s "
             "state=%s status=%s polls=%s",
-            key_id, ip, stock_code, order_id, attempts, result["raw_value"],
-            state, result["status"], polls,
+            key_id,
+            ip,
+            stock_code,
+            order_id,
+            attempts,
+            result["raw_value"],
+            state,
+            result["status"],
+            polls,
         )
         return result
 
@@ -523,9 +564,7 @@ class TdxTradeService:
             lane="trade",
         )
         if not probe.get("logged_in"):
-            raise TdxNotLoggedInError(
-                probe.get("reason") or "账户未登录，请先在通达信客户端登录模拟/实盘账户"
-            )
+            raise TdxNotLoggedInError(probe.get("reason") or "账户未登录，请先在通达信客户端登录模拟/实盘账户")
 
     async def query_orders(self) -> List[Dict[str, Any]]:
         rows = await run_module_call(

@@ -27,8 +27,12 @@ from providers.base import serialize_data
 
 from .capabilities import evaluate_rpc, evaluate_ws_module
 from .envelope import (
-    ERROR_INTERNAL, ERROR_OK, ERROR_RATE_LIMITED, ERROR_TIMEOUT_MAYBE_EXECUTED,
-    redact_kwargs_keys, wrap_envelope,
+    ERROR_INTERNAL,
+    ERROR_OK,
+    ERROR_RATE_LIMITED,
+    ERROR_TIMEOUT_MAYBE_EXECUTED,
+    redact_kwargs_keys,
+    wrap_envelope,
 )
 from .executor import API_MIN_TIMEOUT, ExecutorQueueFull, normalize_timeout, run_module_call
 from .jobs import lane_for_function
@@ -126,39 +130,56 @@ async def dispatch_rpc(
             timeout, minimum=API_MIN_TIMEOUT if adapter.api_min_timeout else 0.05
         )
     except ValueError as exc:
-        return _finish(_base(module, function, success=False,
-                             error=str(exc), error_code="INVALID_ARGUMENT"))
+        return _finish(
+            _base(module, function, success=False, error=str(exc), error_code="INVALID_ARGUMENT")
+        )
 
     # 2) 通道边界：WS 只开放 xtdata/xttrader/gmdata/gmtrade
     provider_name = _provider_for(adapter, module)
     if adapter.ws_only and provider_name:
         ws_status, ws_reason = evaluate_ws_module(provider_name, module)
         if ws_status != "supported":
-            return _finish(_base(
-                module, function, success=False,
-                error=ws_reason or f"{module} 不开放 WebSocket RPC",
-                error_code="USE_HTTP_ENDPOINT", support_status=ws_status,
-            ))
+            return _finish(
+                _base(
+                    module,
+                    function,
+                    success=False,
+                    error=ws_reason or f"{module} 不开放 WebSocket RPC",
+                    error_code="USE_HTTP_ENDPOINT",
+                    support_status=ws_status,
+                )
+            )
 
     # 3) 交易模块必须走类型化 /trade/* 端点（TDX 特例）
     if adapter.trade_module_redirect is not None:
         redirect = adapter.trade_module_redirect(module)
         if redirect:
             status, reason = evaluate_rpc(provider_name or "tdxquant", module, function)
-            return _finish(_base(
-                module, function, success=False,
-                error=reason or "交易接口请使用 /trade/* 端点",
-                error_code=redirect, support_status=status,
-            ))
+            return _finish(
+                _base(
+                    module,
+                    function,
+                    success=False,
+                    error=reason or "交易接口请使用 /trade/* 端点",
+                    error_code=redirect,
+                    support_status=status,
+                )
+            )
 
     # 4) 模块引用与运行时探测
     try:
         mod_ref = adapter.get_mod_ref(module)
     except Exception as exc:  # noqa: BLE001 - provider 不可用归一为稳定码
         logger.warning("T9 模块引用获取失败: %s.%s (%s)", module, function, type(exc).__name__)
-        return _finish(_base(module, function, success=False,
-                             error=adapter.unavailable_message,
-                             error_code=adapter.unavailable_code))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error=adapter.unavailable_message,
+                error_code=adapter.unavailable_code,
+            )
+        )
 
     probe = adapter.probe(module, mod_ref) if adapter.probe else None
     if probe is None and mod_ref is not None:
@@ -168,31 +189,51 @@ async def dispatch_rpc(
     if provider_name:
         status, reason = evaluate_rpc(provider_name, module, function, probe=probe)
         if status != "supported":
-            return _finish(_base(
-                module, function, success=False,
-                error=reason or f"函数 {module}.{function} 不支持",
-                error_code="NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED",
-                support_status=status,
-            ))
+            return _finish(
+                _base(
+                    module,
+                    function,
+                    success=False,
+                    error=reason or f"函数 {module}.{function} 不支持",
+                    error_code="NOT_WHITELISTED" if status == "not_declared" else "NOT_SUPPORTED",
+                    support_status=status,
+                )
+            )
 
     if mod_ref is None:
-        return _finish(_base(
-            module, function, success=False,
-            error=f"模块 {module} 未接入当前 RPC 通道",
-            error_code="NOT_SUPPORTED", support_status="runtime_missing",
-        ))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error=f"模块 {module} 未接入当前 RPC 通道",
+                error_code="NOT_SUPPORTED",
+                support_status="runtime_missing",
+            )
+        )
 
     func = getattr(mod_ref, function, None)
     if func is None:
-        return _finish(_base(
-            module, function, success=False,
-            error=f"函数 {module}.{function} 在当前运行时未提供",
-            error_code="NOT_SUPPORTED", support_status="runtime_missing",
-        ))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error=f"函数 {module}.{function} 在当前运行时未提供",
+                error_code="NOT_SUPPORTED",
+                support_status="runtime_missing",
+            )
+        )
     if not callable(func):
-        return _finish(_base(module, function, success=False,
-                             error=f"{module}.{function} 不可调用",
-                             error_code="NOT_SUPPORTED"))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error=f"{module}.{function} 不可调用",
+                error_code="NOT_SUPPORTED",
+            )
+        )
 
     # T7：参数日志只记函数名/参数键名并脱敏敏感键，绝不打印值
     logger.info("RPC 调用: %s.%s", module, function)
@@ -218,38 +259,49 @@ async def dispatch_rpc(
             func, call_args, call_kwargs = adapter.invoke_wrapper(func, call_args, call_kwargs)
 
         runner = adapter.runner or run_module_call
-        result = await runner(
-            module, func, call_args, call_kwargs, timeout=timeout, lane=lane
-        )
+        result = await runner(module, func, call_args, call_kwargs, timeout=timeout, lane=lane)
 
         if adapter.sdk_error_decoder is not None:
             sdk_error = adapter.sdk_error_decoder(result)
             if sdk_error:
-                return _finish(_base(module, function, success=False,
-                                     error=sdk_error, error_code="TDX_ERROR"))
+                return _finish(
+                    _base(module, function, success=False, error=sdk_error, error_code="TDX_ERROR")
+                )
 
         return _finish(_base(module, function, success=True, data=serialize_data(result)))
 
     except InvalidRpcArguments as exc:
-        return _finish(_base(
-            module, function, success=False, error=str(exc),
-            error_code=exc.error_code, unknown_params=exc.unknown,
-            missing_params=exc.missing,
-        ))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error=str(exc),
+                error_code=exc.error_code,
+                unknown_params=exc.unknown,
+                missing_params=exc.missing,
+            )
+        )
     except TimeoutError:
         logger.error("RPC 调用超时: %s.%s", module, function)
-        return _finish(_base(
-            module, function, success=False,
-            error="执行超时，底层调用可能仍在执行",
-            error_code=ERROR_TIMEOUT_MAYBE_EXECUTED,
-        ))
+        return _finish(
+            _base(
+                module,
+                function,
+                success=False,
+                error="执行超时，底层调用可能仍在执行",
+                error_code=ERROR_TIMEOUT_MAYBE_EXECUTED,
+            )
+        )
     except ExecutorQueueFull:
         # T3：交回 app 层统一返回 429 / RATE_LIMITED
         raise
     except Exception as exc:  # noqa: BLE001 - SDK 异常归一，不外泄 str(e) 之外的路径/堆栈
         logger.error("RPC 调用失败: %s.%s (%s)", module, function, type(exc).__name__)
         payload = _base(
-            module, function, success=False,
+            module,
+            function,
+            success=False,
             error=f"{type(exc).__name__}: {exc}",
             error_code=adapter.sdk_error_code,
         )

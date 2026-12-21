@@ -104,7 +104,9 @@ class XtTradeService:
             raise XtConfigError("未配置 QMT 资金账户（JINGNI_QMT_ACCOUNT）")
         return str(self._account)
 
-    async def _call(self, function: str, kwargs: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
+    async def _call(
+        self, function: str, kwargs: Dict[str, Any], timeout: Optional[float] = None
+    ) -> Dict[str, Any]:
         return await run_module_call(
             "xttrader",
             execute_xttrader_method,
@@ -124,8 +126,8 @@ class XtTradeService:
         client_order_id: Optional[str] = None,
         strategy_name: str = "jingni-gateway",
         *,
-        key_id: str = "",   # T1 审计：调用方 key 标识，非明文 key
-        ip: str = "",       # T1 审计：来源 IP
+        key_id: str = "",  # T1 审计：调用方 key 标识，非明文 key
+        ip: str = "",  # T1 审计：来源 IP
     ) -> Dict[str, Any]:
         account = self._require_account()
 
@@ -177,8 +179,15 @@ class XtTradeService:
         audit_logger.info(
             "place_order key_id=%s ip=%s client_order_id=%s stock=%s side=%s volume=%s "
             "price=%s state=%s order_id=%s",
-            key_id, ip, client_order_id or "", stock_code, canonical["side"],
-            order_volume, price, canonical["state"], canonical["order_id"],
+            key_id,
+            ip,
+            client_order_id or "",
+            stock_code,
+            canonical["side"],
+            order_volume,
+            price,
+            canonical["state"],
+            canonical["order_id"],
         )
         return canonical
 
@@ -261,7 +270,13 @@ class XtTradeService:
         audit_logger.info(
             "cancel_order key_id=%s ip=%s order_id=%s request_accepted=%s state=%s "
             "status=%s polls=%s",
-            key_id, ip, order_id, request_accepted, state, status, polls,
+            key_id,
+            ip,
+            order_id,
+            request_accepted,
+            state,
+            status,
+            polls,
         )
         return payload
 
@@ -298,7 +313,11 @@ class XtTradeService:
         result = await self._call("query_stock_asset", {"account": account})
         if not result.get("success"):
             raise XtTradeError(result.get("error") or "查询资产失败")
-        return result.get("data") if isinstance(result.get("data"), dict) else {"raw": result.get("data")}
+        return (
+            result.get("data")
+            if isinstance(result.get("data"), dict)
+            else {"raw": result.get("data")}
+        )
 
     async def query_positions(self) -> List[Dict[str, Any]]:
         account = self._require_account()
@@ -323,7 +342,8 @@ class XtTradeService:
         if persisted is not None:
             with self._order_cache_lock:
                 self._order_cache[client_order_id] = {
-                    "ts": time.monotonic(), "result": dict(persisted),
+                    "ts": time.monotonic(),
+                    "result": dict(persisted),
                 }
         return persisted
 

@@ -89,7 +89,11 @@ async def get_trade_key(request: Request, trade_key: str = Depends(trade_key_hea
     """
     from config import config
 
-    if not config.TRADE_KEY or not trade_key or not hmac.compare_digest(trade_key, config.TRADE_KEY):
+    if (
+        not config.TRADE_KEY
+        or not trade_key
+        or not hmac.compare_digest(trade_key, config.TRADE_KEY)
+    ):
         raise HTTPException(status_code=401, detail="无效或缺失的 trade_key")
 
     ctx = KeyContext(key_id=config.TRADE_KEY_ID, ip=_client_ip(request), role="trade")
@@ -113,7 +117,11 @@ def dry_run_order_guard(live: bool, ctx: KeyContext, client_order_id: Optional[s
     audit_logger.info(
         "order dry_run key_id=%s ip=%s role=%s live=%s enable_live_trading=%s "
         "client_order_id=%s order_submitted=False",
-        ctx.key_id, ctx.ip, ctx.role, bool(live), config.ENABLE_LIVE_TRADING,
+        ctx.key_id,
+        ctx.ip,
+        ctx.role,
+        bool(live),
+        config.ENABLE_LIVE_TRADING,
         client_order_id or "",
     )
     return {

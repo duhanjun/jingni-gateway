@@ -26,9 +26,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from config import config
 from core.executor import ExecutorQueueFull, executor_metrics, run_module_call
+
 # T8/T9：统一 Envelope / request_id / 独立审计落盘 / metrics
 from core.envelope import (
-    new_request_id, sanitize_message, set_request_context, wrap_envelope,
+    new_request_id,
+    sanitize_message,
+    set_request_context,
+    wrap_envelope,
 )
 from core.metrics import snapshot as metrics_snapshot
 from core.audit_log import install_audit_file_handler
@@ -50,7 +54,7 @@ from core.jobs import JobLimitExceeded, get_job_manager, is_long_running
 
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL),
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
 
@@ -60,6 +64,7 @@ GM_AVAILABLE = False
 
 try:
     from xtquant import xtdata
+
     XTDATA_AVAILABLE = True
     logger.info("xtdata 模块可用")
 except ImportError:
@@ -67,6 +72,7 @@ except ImportError:
 
 try:
     from xtquant import xttrader
+
     XTTRADER_AVAILABLE = True
     logger.info("xttrader 模块可用")
 except ImportError:
@@ -124,16 +130,18 @@ def _init_gm():
 
         if gm_provider.is_available:
             _print_init_status(
-                "GM", "Token",
+                "GM",
+                "Token",
                 "OK" if gm_provider.token_configured else "WARN",
                 "已配置" if gm_provider.token_configured else "未配置 JINGNI_GM_TOKEN",
             )
             _print_init_status(
-                "GM", "账户 ID",
+                "GM",
+                "账户 ID",
                 "OK" if gm_provider.account_configured else "WARN",
                 "已配置" if gm_provider.account_configured else "未配置 JINGNI_GM_ACCOUNT_ID",
             )
-            mode = config.GM.mode if hasattr(config, 'GM') and hasattr(config.GM, 'mode') else "N/A"
+            mode = config.GM.mode if hasattr(config, "GM") and hasattr(config.GM, "mode") else "N/A"
             _print_init_status("GM", "运行模式", "OK", mode)
     else:
         _print_init_status("GM", "gm.api", "FAIL")
@@ -153,12 +161,14 @@ def _init_tdx():
         return
 
     _print_init_status(
-        "TdxQuant", "tqcenter",
+        "TdxQuant",
+        "tqcenter",
         "OK" if tdx_provider.is_available else "FAIL",
         tdx_provider.get_version() if tdx_provider.is_available else "",
     )
     _print_init_status(
-        "TdxQuant", "account",
+        "TdxQuant",
+        "account",
         "OK" if tdx_provider.account_configured else "WARN",
         "已配置" if tdx_provider.account_configured else "未配置 JINGNI_TDX_ACCOUNT",
     )
@@ -179,11 +189,17 @@ def _print_startup_summary():
     logger.info("")
 
     logger.info("  数据源状态:")
-    logger.info(f"    ├── xtquant:    xtdata={'ON' if XTDATA_AVAILABLE else 'OFF'}, xttrader={'ON' if XTTRADER_AVAILABLE else 'OFF'}")
-    logger.info(f"    ├── gm:         {'ON' if gm_provider and gm_provider.is_available else 'OFF'}")
-    logger.info(f"    └── tdxquant:   {'ON' if tdx_provider and tdx_provider.is_available else 'OFF'}")
+    logger.info(
+        f"    ├── xtquant:    xtdata={'ON' if XTDATA_AVAILABLE else 'OFF'}, xttrader={'ON' if XTTRADER_AVAILABLE else 'OFF'}"
+    )
+    logger.info(
+        f"    ├── gm:         {'ON' if gm_provider and gm_provider.is_available else 'OFF'}"
+    )
+    logger.info(
+        f"    └── tdxquant:   {'ON' if tdx_provider and tdx_provider.is_available else 'OFF'}"
+    )
 
-    gm_mode = config.GM.mode if hasattr(config, 'GM') and hasattr(config.GM, 'mode') else "N/A"
+    gm_mode = config.GM.mode if hasattr(config, "GM") and hasattr(config.GM, "mode") else "N/A"
     if gm_provider and gm_provider.is_available:
         logger.info(f"    运行模式: {gm_mode}")
 
@@ -229,21 +245,26 @@ async def lifespan(app: FastAPI):
 
         async def _gm_orders():
             from api.gm import get_gm_trade_service
+
             return await get_gm_trade_service().query_orders()
 
         async def _xt_orders():
             from api.xtquant import get_xt_trade_service
+
             return await get_xt_trade_service().query_orders()
 
         async def _tdx_orders():
             from api.tdxquant import get_tdx_trade_service
+
             return await get_tdx_trade_service().query_orders()
 
-        _reconcile = await reconcile_at_startup({
-            "gm": _gm_orders,
-            "xtquant": _xt_orders,
-            "tdxquant": _tdx_orders,
-        })
+        _reconcile = await reconcile_at_startup(
+            {
+                "gm": _gm_orders,
+                "xtquant": _xt_orders,
+                "tdxquant": _tdx_orders,
+            }
+        )
         logger.info("T4 启动对账完成: %s", _reconcile)
     except Exception as exc:  # noqa: BLE001 - 对账失败不阻断启动
         logger.warning("T4 启动对账未完成: %s", type(exc).__name__)
@@ -278,7 +299,7 @@ app = FastAPI(
     version="2.0.0",
     description="量化数据网关服务 - 支持 xtquant 和 GM (掘金量化)",
     lifespan=lifespan,
-    **docs_settings()
+    **docs_settings(),
 )
 
 # T8：*.audit 独立落盘；JINGNI_AUDIT_LOG_FILE 为空时完全不安装（开发/CI 零副作用）
@@ -311,8 +332,11 @@ class RequestSizeLimitMiddleware:
                     if int(value) > limit:
                         return await JSONResponse(
                             status_code=413,
-                            content={"success": False, "error_code": "PAYLOAD_TOO_LARGE",
-                                     "error": "请求体超过上限"},
+                            content={
+                                "success": False,
+                                "error_code": "PAYLOAD_TOO_LARGE",
+                                "error": "请求体超过上限",
+                            },
                         )(scope, receive, send)
                 except ValueError:
                     pass
@@ -342,8 +366,11 @@ class RequestSizeLimitMiddleware:
             if not started:
                 await JSONResponse(
                     status_code=413,
-                    content={"success": False, "error_code": "PAYLOAD_TOO_LARGE",
-                             "error": "请求体超过上限"},
+                    content={
+                        "success": False,
+                        "error_code": "PAYLOAD_TOO_LARGE",
+                        "error": "请求体超过上限",
+                    },
                 )(scope, receive, send)
 
 
@@ -370,25 +397,33 @@ class TrustedProxyHeadersMiddleware:
         }
         headers = list(scope.get("headers") or [])
         clean = [
-            (key, value) for key, value in headers
+            (key, value)
+            for key, value in headers
             if not (
-                key.lower().startswith(self.STRIPPED_PREFIXES)
-                or key.lower() in self.STRIPPED_NAMES
+                key.lower().startswith(self.STRIPPED_PREFIXES) or key.lower() in self.STRIPPED_NAMES
             )
         ]
         ip = peer
         if peer in trusted:
             forwarded = next(
-                (value.decode("latin-1") for key, value in headers
-                 if key.lower() == b"x-forwarded-for"), ""
+                (
+                    value.decode("latin-1")
+                    for key, value in headers
+                    if key.lower() == b"x-forwarded-for"
+                ),
+                "",
             )
             candidate = forwarded.split(",")[0].strip()
             if candidate:
                 ip = candidate
                 clean.append((b"x-forwarded-for", candidate.encode("latin-1")))
             proto = next(
-                (value.decode("latin-1") for key, value in headers
-                 if key.lower() == b"x-forwarded-proto"), ""
+                (
+                    value.decode("latin-1")
+                    for key, value in headers
+                    if key.lower() == b"x-forwarded-proto"
+                ),
+                "",
             )
             if proto in ("http", "https"):
                 clean.append((b"x-forwarded-proto", proto.encode("latin-1")))
@@ -438,8 +473,11 @@ class EnvelopeMiddleware:
             body = b"".join(chunks)
             if should_wrap and body and pending_start is not None:
                 content_type = next(
-                    (value.decode("latin-1") for key, value
-                     in (pending_start.get("headers") or []) if key.lower() == b"content-type"),
+                    (
+                        value.decode("latin-1")
+                        for key, value in (pending_start.get("headers") or [])
+                        if key.lower() == b"content-type"
+                    ),
                     "",
                 )
                 if "json" in content_type.lower():
@@ -450,10 +488,12 @@ class EnvelopeMiddleware:
                     if isinstance(payload, dict):
                         body = json.dumps(
                             wrap_envelope(payload, request_id=rid),
-                            ensure_ascii=False, default=str,
+                            ensure_ascii=False,
+                            default=str,
                         ).encode("utf-8")
             headers = [
-                (key, value) for key, value in (pending_start.get("headers") or [])
+                (key, value)
+                for key, value in (pending_start.get("headers") or [])
                 if key.lower() not in (b"content-length", b"x-request-id")
             ]
             headers.append((b"content-length", str(len(body)).encode("ascii")))
@@ -549,9 +589,7 @@ def _job_runner(module: str, function: str, args: list, kwargs: dict, timeout: i
 
 
 @app.post("/api/v1/rpc/jobs")
-async def submit_long_job(
-    request: LongJobRequest, ctx=Depends(get_api_key)
-):
+async def submit_long_job(request: LongJobRequest, ctx=Depends(get_api_key)):
     """T3：把长任务放到 bulk lane 并以 job_id 轮询，避免占住 data/trade lane。"""
     if not is_long_running(request.module, request.function):
         return JSONResponse(
@@ -564,8 +602,11 @@ async def submit_long_job(
         )
     job_id = get_job_manager().submit(
         _job_runner(
-            request.module, request.function, request.args,
-            request.kwargs, request.timeout,
+            request.module,
+            request.function,
+            request.args,
+            request.kwargs,
+            request.timeout,
         ),
         module=request.module,
         function=request.function,
@@ -618,16 +659,17 @@ def _init_xttrader():
         logger.info(f"  账户 ID: {account_id}")
 
         import os
+
         if not os.path.exists(mini_qmt_path):
             logger.error(f"MiniQMT 路径不存在: {mini_qmt_path}")
             return False
 
         logger.info("  正在创建交易实例...")
         result = create_xttrader_instance(account_id, mini_qmt_path)
-        
-        if result.get('success'):
+
+        if result.get("success"):
             logger.info("  XtTrader 实例创建成功")
-            
+
             xttrader_instance = get_xttrader_instance()
             if xttrader_instance:
                 logger.info("  正在启动交易服务...")
@@ -635,21 +677,20 @@ def _init_xttrader():
                 if not start_result.get("success"):
                     logger.warning(f"XtTrader start 失败: {start_result.get('error')}")
                     return False
-                
+
                 logger.info("  正在连接交易服务器...")
                 connect_result = execute_xttrader_method("connect", [], {})
                 state = get_xttrader_state()
-                
+
                 if connect_result.get("success"):
                     logger.info(
                         "  XtTrader 连接成功 (session_id=%s, state=%s)",
-                        result.get("session_id"), state,
+                        result.get("session_id"),
+                        state,
                     )
                     return True
                 else:
-                    logger.warning(
-                        f"XtTrader 连接失败，返回码: {connect_result.get('data')}"
-                    )
+                    logger.warning(f"XtTrader 连接失败，返回码: {connect_result.get('data')}")
                     return False
         else:
             logger.error(f"XtTrader 实例创建失败: {result.get('error')}")
@@ -740,27 +781,16 @@ async def get_stats(api_key: str = Depends(get_api_key)):
         "success": True,
         "connections": ws_manager.get_stats(),
         "capabilities": {
-            name: snapshot["rpc"]["supported"]
-            for name, snapshot in snapshots.items()
+            name: snapshot["rpc"]["supported"] for name, snapshot in snapshots.items()
         },
-        "compat": {
-            name: snapshot["rpc"]["compat"]
-            for name, snapshot in snapshots.items()
-        },
-        "counts": {
-            name: snapshot["rpc"]["counts"]
-            for name, snapshot in snapshots.items()
-        },
+        "compat": {name: snapshot["rpc"]["compat"] for name, snapshot in snapshots.items()},
+        "counts": {name: snapshot["rpc"]["counts"] for name, snapshot in snapshots.items()},
         "policy": "只返回 supported；完整矩阵见各 Provider 的 /rpc/capabilities",
     }
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(
-    websocket: WebSocket,
-    client_id: str,
-    auto_reconnect: bool = False
-):
+async def websocket_endpoint(websocket: WebSocket, client_id: str, auto_reconnect: bool = False):
     """
     WebSocket 端点，用于实时数据流传输。
 
@@ -789,20 +819,27 @@ async def websocket_endpoint(
             # T5：单帧体积与每连接消息速率上限（在 json.loads 之前）
             violation = ws_manager.check_frame(client_id, data)
             if violation is not None:
-                await ws_manager.send_to_client(client_id, {
-                    "type": "error",
-                    "error_code": violation,
-                    "message": "WS 帧超过体积上限或消息速率过快",
-                })
+                await ws_manager.send_to_client(
+                    client_id,
+                    {
+                        "type": "error",
+                        "error_code": violation,
+                        "message": "WS 帧超过体积上限或消息速率过快",
+                    },
+                )
                 continue
             ws_manager.touch(client_id)
             try:
                 message = json.loads(data)
             except ValueError:
-                await ws_manager.send_to_client(client_id, {
-                    "type": "error", "error_code": "INVALID_JSON",
-                    "message": "消息不是合法 JSON",
-                })
+                await ws_manager.send_to_client(
+                    client_id,
+                    {
+                        "type": "error",
+                        "error_code": "INVALID_JSON",
+                        "message": "消息不是合法 JSON",
+                    },
+                )
                 continue
             await _handle_ws_message(client_id, message)
 
@@ -831,20 +868,18 @@ async def _handle_ws_message(client_id: str, message: dict):
         await _handle_rpc_call(client_id, message)
     elif msg_type == "ping":
         ws_manager.touch(client_id)
-        await ws_manager.send_to_client(client_id, {
-            "type": "pong",
-            "timestamp": datetime.now().isoformat()
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "pong", "timestamp": datetime.now().isoformat()}
+        )
     elif msg_type == "pong":
         ws_manager.touch(client_id)
     elif msg_type == "reconnect":
         await _handle_reconnect(client_id, message)
     else:
         logger.warning(f"未知消息类型: {msg_type}")
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": f"未知消息类型: {msg_type}"
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "error", "message": f"未知消息类型: {msg_type}"}
+        )
 
 
 async def _handle_subscribe_quote(client_id: str, message: dict):
@@ -856,71 +891,63 @@ async def _handle_subscribe_quote(client_id: str, message: dict):
     stock_code = message.get("stock_code")
 
     if not getattr(config, "WS_MARKET_DATA_ENABLED", False):
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "error_code": "NOT_SUPPORTED",
-            "feature": "market_data_push",
-            "message": (
-                "行情 WebSocket 推送未启用；请用 HTTP /rpc/execute 轮询 "
-                "xtdata.get_full_tick / get_market_data"
-            ),
-        })
+        await ws_manager.send_to_client(
+            client_id,
+            {
+                "type": "error",
+                "error_code": "NOT_SUPPORTED",
+                "feature": "market_data_push",
+                "message": (
+                    "行情 WebSocket 推送未启用；请用 HTTP /rpc/execute 轮询 "
+                    "xtdata.get_full_tick / get_market_data"
+                ),
+            },
+        )
         return
 
     period = message.get("period", "tick")
 
     if not stock_code:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "缺少 stock_code 参数"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "缺少 stock_code 参数"})
         return
 
     if not XTDATA_AVAILABLE:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "xtdata 模块不可用"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "xtdata 模块不可用"})
         return
 
     callback = ws_callback_handler.create_quote_callback(client_id, stock_code, period)
 
     try:
         from xtquant import xtdata
-        seq = xtdata.subscribe_quote(
-            stock_code=stock_code,
-            period=period,
-            callback=callback
-        )
+
+        seq = xtdata.subscribe_quote(stock_code=stock_code, period=period, callback=callback)
 
         if seq > 0:
-            ws_manager.add_subscription(client_id, "quote", {
-                "id": seq,
-                "stock_code": stock_code,
-                "period": period
-            })
+            ws_manager.add_subscription(
+                client_id, "quote", {"id": seq, "stock_code": stock_code, "period": period}
+            )
 
-            await ws_manager.send_to_client(client_id, {
-                "type": "subscribed",
-                "subscription_type": "quote",
-                "seq": seq,
-                "stock_code": stock_code,
-                "period": period
-            })
+            await ws_manager.send_to_client(
+                client_id,
+                {
+                    "type": "subscribed",
+                    "subscription_type": "quote",
+                    "seq": seq,
+                    "stock_code": stock_code,
+                    "period": period,
+                },
+            )
 
             logger.info(f"客户端 {client_id} 订阅了 {stock_code} (seq={seq})")
         else:
-            await ws_manager.send_to_client(client_id, {
-                "type": "error",
-                "message": f"订阅失败: {stock_code}"
-            })
+            await ws_manager.send_to_client(
+                client_id, {"type": "error", "message": f"订阅失败: {stock_code}"}
+            )
     except Exception as e:
         logger.error("订阅失败: %s", type(e).__name__)
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "行情订阅操作失败",
-            "error_code": "SUBSCRIBE_FAILED"
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "error", "message": "行情订阅操作失败", "error_code": "SUBSCRIBE_FAILED"}
+        )
 
 
 async def _handle_subscribe_whole_quote(client_id: str, message: dict):
@@ -932,29 +959,23 @@ async def _handle_subscribe_whole_quote(client_id: str, message: dict):
     code_list = message.get("code_list")
 
     if not getattr(config, "WS_MARKET_DATA_ENABLED", False):
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "error_code": "NOT_SUPPORTED",
-            "feature": "market_data_push",
-            "message": (
-                "全量行情 WebSocket 推送未启用；当前 xtdata 全推订阅缺少回调桥接，"
-                "请改用 HTTP 轮询"
-            ),
-        })
+        await ws_manager.send_to_client(
+            client_id,
+            {
+                "type": "error",
+                "error_code": "NOT_SUPPORTED",
+                "feature": "market_data_push",
+                "message": ("全量行情 WebSocket 推送未启用；当前 xtdata 全推订阅缺少回调桥接，" "请改用 HTTP 轮询"),
+            },
+        )
         return
 
     if not code_list:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "缺少 code_list 参数"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "缺少 code_list 参数"})
         return
 
     if not XTDATA_AVAILABLE:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "xtdata 模块不可用"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "xtdata 模块不可用"})
         return
 
     try:
@@ -963,47 +984,39 @@ async def _handle_subscribe_whole_quote(client_id: str, message: dict):
 
         params = inspect.signature(xtdata.subscribe_whole_quote).parameters
         if "callback" not in params:
-            await ws_manager.send_to_client(client_id, {
-                "type": "error",
-                "error_code": "NOT_SUPPORTED",
-                "feature": "market_data_push",
-                "message": (
-                    "当前 SDK 的 subscribe_whole_quote 不接受 callback，"
-                    "全量行情无法推送；请改用 HTTP 轮询"
-                ),
-            })
+            await ws_manager.send_to_client(
+                client_id,
+                {
+                    "type": "error",
+                    "error_code": "NOT_SUPPORTED",
+                    "feature": "market_data_push",
+                    "message": (
+                        "当前 SDK 的 subscribe_whole_quote 不接受 callback，" "全量行情无法推送；请改用 HTTP 轮询"
+                    ),
+                },
+            )
             return
 
-        callback = ws_callback_handler.create_quote_callback(
-            client_id, "*", "tick"
-        )
+        callback = ws_callback_handler.create_quote_callback(client_id, "*", "tick")
         seq = xtdata.subscribe_whole_quote(code_list=code_list, callback=callback)
 
         if seq > 0:
-            ws_manager.add_subscription(client_id, "whole_quote", {
-                "id": seq,
-                "code_list": code_list
-            })
+            ws_manager.add_subscription(
+                client_id, "whole_quote", {"id": seq, "code_list": code_list}
+            )
 
-            await ws_manager.send_to_client(client_id, {
-                "type": "whole_quote",
-                "seq": seq,
-                "code_list": code_list
-            })
+            await ws_manager.send_to_client(
+                client_id, {"type": "whole_quote", "seq": seq, "code_list": code_list}
+            )
 
             logger.info(f"客户端 {client_id} 订阅了全量行情 (seq={seq})")
         else:
-            await ws_manager.send_to_client(client_id, {
-                "type": "error",
-                "message": "全量行情订阅失败"
-            })
+            await ws_manager.send_to_client(client_id, {"type": "error", "message": "全量行情订阅失败"})
     except Exception as e:
         logger.error("全量行情订阅失败: %s", type(e).__name__)
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "行情订阅操作失败",
-            "error_code": "SUBSCRIBE_FAILED"
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "error", "message": "行情订阅操作失败", "error_code": "SUBSCRIBE_FAILED"}
+        )
 
 
 async def _handle_unsubscribe_quote(client_id: str, message: dict):
@@ -1011,31 +1024,25 @@ async def _handle_unsubscribe_quote(client_id: str, message: dict):
     seq = message.get("seq")
 
     if seq is None:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "缺少 seq 参数"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "缺少 seq 参数"})
         return
 
     try:
         from xtquant import xtdata
+
         xtdata.unsubscribe_quote(seq)
         ws_manager.remove_subscription(client_id, "quote", seq)
 
-        await ws_manager.send_to_client(client_id, {
-            "type": "unsubscribed",
-            "subscription_type": "quote",
-            "seq": seq
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "unsubscribed", "subscription_type": "quote", "seq": seq}
+        )
 
         logger.info(f"客户端 {client_id} 取消订阅 (seq={seq})")
     except Exception as e:
         logger.error("取消订阅失败: %s", type(e).__name__)
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "行情订阅操作失败",
-            "error_code": "SUBSCRIBE_FAILED"
-        })
+        await ws_manager.send_to_client(
+            client_id, {"type": "error", "message": "行情订阅操作失败", "error_code": "SUBSCRIBE_FAILED"}
+        )
 
 
 async def _handle_subscribe_trade_event(client_id: str, message: dict):
@@ -1046,15 +1053,15 @@ async def _handle_subscribe_trade_event(client_id: str, message: dict):
     并明确指向轮询端点。
     """
     provider = message.get("provider", "xtquant")
-    await ws_manager.send_to_client(client_id, {
-        "type": "error",
-        "error_code": "NOT_SUPPORTED",
-        "feature": "trade_event_push",
-        "message": (
-            "交易事件推送未实现；请轮询 "
-            f"/api/v1/{provider}/trade/orders 获取委托状态"
-        ),
-    })
+    await ws_manager.send_to_client(
+        client_id,
+        {
+            "type": "error",
+            "error_code": "NOT_SUPPORTED",
+            "feature": "trade_event_push",
+            "message": ("交易事件推送未实现；请轮询 " f"/api/v1/{provider}/trade/orders 获取委托状态"),
+        },
+    )
 
 
 async def _handle_rpc_call(client_id: str, message: dict):
@@ -1077,47 +1084,49 @@ async def _handle_rpc_call(client_id: str, message: dict):
             "error": result.get("error"),
             "error_code": result.get("error_code"),
             "support_status": result.get("support_status"),
-            "execution_time_ms": result.get("execution_time_ms")
+            "execution_time_ms": result.get("execution_time_ms"),
         }
 
         await ws_manager.send_to_client(client_id, response)
 
     except ExecutorQueueFull:
         # T3：队列满时给 WS 调用方稳定错误码（WS 无法返回 HTTP 429）
-        await ws_manager.send_to_client(client_id, {
-            "type": "rpc_response",
-            "request_id": request_id,
-            "success": False,
-            "error_code": "RATE_LIMITED",
-            "error": "执行队列已满，请稍后重试",
-        })
+        await ws_manager.send_to_client(
+            client_id,
+            {
+                "type": "rpc_response",
+                "request_id": request_id,
+                "success": False,
+                "error_code": "RATE_LIMITED",
+                "error": "执行队列已满，请稍后重试",
+            },
+        )
     except Exception as e:
         logger.error("RPC 调用失败: %s", type(e).__name__)
-        await ws_manager.send_to_client(client_id, {
-            "type": "rpc_response",
-            "request_id": request_id,
-            "success": False,
-            "error": "RPC 调用失败",
-            "error_code": "RPC_FAILED"
-        })
+        await ws_manager.send_to_client(
+            client_id,
+            {
+                "type": "rpc_response",
+                "request_id": request_id,
+                "success": False,
+                "error": "RPC 调用失败",
+                "error_code": "RPC_FAILED",
+            },
+        )
 
 
 async def _handle_reconnect(client_id: str, message: dict):
     """处理重连请求。"""
     token = message.get("token")
-    reconnect_tokens = getattr(ws_manager, '_reconnect_tokens', {})
+    reconnect_tokens = getattr(ws_manager, "_reconnect_tokens", {})
 
     if token and reconnect_tokens.get(client_id) == token:
-        await ws_manager.send_to_client(client_id, {
-            "type": "reconnect_ack",
-            "message": "重连令牌有效",
-            "timestamp": datetime.now().isoformat()
-        })
+        await ws_manager.send_to_client(
+            client_id,
+            {"type": "reconnect_ack", "message": "重连令牌有效", "timestamp": datetime.now().isoformat()},
+        )
     else:
-        await ws_manager.send_to_client(client_id, {
-            "type": "error",
-            "message": "无效的重连令牌"
-        })
+        await ws_manager.send_to_client(client_id, {"type": "error", "message": "无效的重连令牌"})
 
 
 def _uvicorn_ssl_kwargs() -> dict:
@@ -1140,6 +1149,9 @@ if __name__ == "__main__":
     # T5：关闭 uvicorn 自带的代理头部信任，统一由 TrustedProxyHeadersMiddleware
     # 按 JINGNI_TRUSTED_PROXY_IPS 白名单裁决，避免伪造 X-Forwarded-For 被采信。
     uvicorn.run(
-        app, host=config.API_HOST, port=config.API_PORT,
-        proxy_headers=False, **_uvicorn_ssl_kwargs()
+        app,
+        host=config.API_HOST,
+        port=config.API_PORT,
+        proxy_headers=False,
+        **_uvicorn_ssl_kwargs(),
     )

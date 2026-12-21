@@ -59,7 +59,8 @@ def get_tdx_trade_service() -> TdxTradeService:
         from config import config
 
         _tdx_trade_service = TdxTradeService(
-            get_tdx_provider(), config,
+            get_tdx_provider(),
+            config,
             state_path=getattr(config.TDX, "idempotency_db", None),
         )
     return _tdx_trade_service
@@ -204,6 +205,7 @@ def _tdx_adapter():
         def _invoke():
             get_tdx_provider().ensure_initialized()
             return func(*call_args, **call_kwargs)
+
         return _invoke, (), {}
 
     return RpcAdapter(
@@ -232,8 +234,12 @@ async def execute_tdx_rpc(
     from core.rpc_dispatch import dispatch_rpc
 
     return await dispatch_rpc(
-        _tdx_adapter(), request.module, request.function,
-        request.args, request.kwargs, request.timeout or 30,
+        _tdx_adapter(),
+        request.module,
+        request.function,
+        request.args,
+        request.kwargs,
+        request.timeout or 30,
     )
 
 

@@ -129,8 +129,10 @@ class TdxProvider(BaseProvider):
         """T6：显式 importlib 加载；无插件文件时只从已注册模块导入。"""
         expected_sha = (os.getenv("JINGNI_TDX_TQCENTER_SHA256") or "").strip().lower()
         candidates = (
-            (os.path.join(plugin_path, "tqcenter", "__init__.py"),
-             os.path.join(plugin_path, "tqcenter")),
+            (
+                os.path.join(plugin_path, "tqcenter", "__init__.py"),
+                os.path.join(plugin_path, "tqcenter"),
+            ),
             (os.path.join(plugin_path, "tqcenter.py"), None),
         )
         for path, package_dir in candidates:
@@ -143,13 +145,12 @@ class TdxProvider(BaseProvider):
                     raise TdxUnavailableError("tqcenter 插件文件哈希不匹配")
             if package_dir:
                 spec = importlib.util.spec_from_file_location(
-                    "jingni_tdx_tqcenter", path,
+                    "jingni_tdx_tqcenter",
+                    path,
                     submodule_search_locations=[package_dir],
                 )
             else:
-                spec = importlib.util.spec_from_file_location(
-                    "jingni_tdx_tqcenter", path
-                )
+                spec = importlib.util.spec_from_file_location("jingni_tdx_tqcenter", path)
             module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = module
             spec.loader.exec_module(module)
@@ -163,9 +164,7 @@ class TdxProvider(BaseProvider):
         """确保 tq.initialize 已执行，返回 tq 模块。"""
         with self._lock:
             if not self._available and not self.initialize():
-                raise TdxUnavailableError(
-                    "tqcenter 不可用：请确认终端已启动、安装路径与 JINGNI_TDX_ENABLED 配置正确"
-                )
+                raise TdxUnavailableError("tqcenter 不可用：请确认终端已启动、安装路径与 JINGNI_TDX_ENABLED 配置正确")
             if not self._initialized:
                 self._tq.initialize(__file__)
                 self._initialized = True

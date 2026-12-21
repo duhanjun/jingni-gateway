@@ -40,14 +40,9 @@ def _require_snapshot_stock_code(value: Any) -> None:
             "不接受列表，批量标的请拆成多次调用"
         )
     if not value.strip():
-        raise InvalidRpcArguments(
-            "get_market_snapshot.stock_code 不能为空或只含空白字符"
-        )
+        raise InvalidRpcArguments("get_market_snapshot.stock_code 不能为空或只含空白字符")
     if any(char.isspace() for char in value):
-        raise InvalidRpcArguments(
-            "get_market_snapshot.stock_code 不能包含空白字符: "
-            f"{value!r}"
-        )
+        raise InvalidRpcArguments("get_market_snapshot.stock_code 不能包含空白字符: " f"{value!r}")
 
 
 def _require_snapshot_field_list(value: Any) -> None:
@@ -56,19 +51,16 @@ def _require_snapshot_field_list(value: Any) -> None:
         return
     if not isinstance(value, list):
         raise InvalidRpcArguments(
-            "get_market_snapshot.field_list 必须是字符串数组（list[str]），"
-            f"当前为 {type(value).__name__}"
+            "get_market_snapshot.field_list 必须是字符串数组（list[str]），" f"当前为 {type(value).__name__}"
         )
     for index, item in enumerate(value):
         if not isinstance(item, str):
             raise InvalidRpcArguments(
-                "get_market_snapshot.field_list "
-                f"第 {index + 1} 项必须是字符串，当前为 {type(item).__name__}"
+                "get_market_snapshot.field_list " f"第 {index + 1} 项必须是字符串，当前为 {type(item).__name__}"
             )
         if not item.strip():
             raise InvalidRpcArguments(
-                "get_market_snapshot.field_list "
-                f"第 {index + 1} 项不能为空或只含空白字符"
+                "get_market_snapshot.field_list " f"第 {index + 1} 项不能为空或只含空白字符"
             )
 
 

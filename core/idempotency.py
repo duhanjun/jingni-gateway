@@ -29,8 +29,15 @@ logger = logging.getLogger("jingni.audit")
 TABLE = "order_idempotency"
 UNIQUE_INDEX = "ux_order_idempotency_coid_provider"
 PARAMS_KEYS = (
-    "stock_code", "symbol", "volume", "price", "side", "order_type",
-    "price_type", "notify", "position_effect",
+    "stock_code",
+    "symbol",
+    "volume",
+    "price",
+    "side",
+    "order_type",
+    "price_type",
+    "notify",
+    "position_effect",
 )
 
 
@@ -135,8 +142,17 @@ class IdempotencyStore:
                 "account=excluded.account, params_hash=excluded.params_hash, "
                 "broker_order_id=excluded.broker_order_id, state=excluded.state, "
                 "updated_at=excluded.updated_at, result_json=excluded.result_json",
-                (client_order_id, provider, account, params_hash, broker_order_id,
-                 state, now, now, payload),
+                (
+                    client_order_id,
+                    provider,
+                    account,
+                    params_hash,
+                    broker_order_id,
+                    state,
+                    now,
+                    now,
+                    payload,
+                ),
             )
             conn.commit()
 
@@ -203,9 +219,7 @@ def lookup_order(provider: str, client_order_id: str) -> Optional[Dict[str, Any]
     return entry["result"] if entry else None
 
 
-def record_order(
-    provider: str, client_order_id: str, account: str, result: Dict[str, Any]
-) -> bool:
+def record_order(provider: str, client_order_id: str, account: str, result: Dict[str, Any]) -> bool:
     """交易服务写统一幂等表；返回是否实际落库。"""
     store = get_idempotency_store()
     if store is None or not client_order_id:
@@ -257,7 +271,8 @@ async def reconcile_at_startup(
             continue
         known = {
             str(o.get("order_id"))
-            for o in orders if isinstance(o, dict) and o.get("order_id") is not None
+            for o in orders
+            if isinstance(o, dict) and o.get("order_id") is not None
         }
         for row in rows:
             broker_id = str(row["broker_order_id"] or "")
@@ -266,6 +281,7 @@ async def reconcile_at_startup(
                 item["unknown"] += 1
                 logger.warning(
                     "T4 启动对账：本地 accepted 但券商查不到 provider=%s order_id=%s state=UNKNOWN",
-                    provider, broker_id,
+                    provider,
+                    broker_id,
                 )
     return summary

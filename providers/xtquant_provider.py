@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 class XtQuantProvider(BaseProvider):
     """
     XtQuant (迅投QMT) 数据源提供者实现类。
-    
+
     本类封装了 XtQuant 量化平台的 API，提供统一的数据访问接口。
-    
+
     属性：
         name: 提供者名称 ("xtquant")
         is_available: XtQuant 模块是否可用
@@ -33,7 +33,7 @@ class XtQuantProvider(BaseProvider):
     def __init__(self, config):
         """
         初始化 XtQuant 提供者。
-        
+
         参数：
             config: 配置对象
         """
@@ -45,7 +45,7 @@ class XtQuantProvider(BaseProvider):
         self._trader_instance = None
         self._rpc_whitelist = {
             "xtdata": RPC_WHITELIST.get("xtdata", []),
-            "xttrader": RPC_WHITELIST.get("xttrader", [])
+            "xttrader": RPC_WHITELIST.get("xttrader", []),
         }
 
     @property
@@ -71,14 +71,15 @@ class XtQuantProvider(BaseProvider):
     def initialize(self) -> bool:
         """
         初始化 XtQuant 模块。
-        
+
         尝试加载 xtdata 和 xttrader 模块。
-        
+
         返回：
             初始化成功返回 True，否则返回 False
         """
         try:
             from xtquant import xtdata
+
             compat_enabled = bool(getattr(self._config, "XT_SDK_COMPAT", True))
             self._xtdata = wrap_xtdata(xtdata, enabled=compat_enabled)
             self._xtdata_available = True
@@ -92,6 +93,7 @@ class XtQuantProvider(BaseProvider):
             from xtquant.xttrader import XtQuantTraderCallback
             from xtquant.xttype import StockAccount
             from xtquant import xtconstant
+
             self._xttrader = xttrader
             self._xttrader_available = True
             logger.info("xtquant.xttrader 模块加载成功")
@@ -117,10 +119,10 @@ class XtQuantProvider(BaseProvider):
     def get_module_reference(self, module_name: str):
         """
         根据名称获取模块引用。
-        
+
         参数：
             module_name: 模块名称 (xtdata, xttrader)
-        
+
         返回：
             模块引用，如果不可用则返回 None
         """
@@ -137,7 +139,7 @@ class XtQuantProvider(BaseProvider):
     def get_version(self) -> str:
         """
         获取 XtQuant 版本信息。
-        
+
         返回：
             版本信息字符串
         """
@@ -171,10 +173,10 @@ class XtQuantProvider(BaseProvider):
     def convert_symbol_to_xtquant(symbol: str) -> str:
         """
         将股票代码转换为 xtquant 格式。
-        
+
         参数：
             symbol: 原始股票代码
-        
+
         返回：
             xtquant 格式的股票代码
         """
@@ -184,10 +186,10 @@ class XtQuantProvider(BaseProvider):
     def convert_symbol_from_xtquant(symbol: str) -> str:
         """
         将 xtquant 格式的股票代码转换为其他格式。
-        
+
         参数：
             symbol: xtquant 格式的股票代码
-        
+
         返回：
             转换后的股票代码
         """
@@ -197,11 +199,11 @@ class XtQuantProvider(BaseProvider):
     def convert_symbols(symbols: List[str], to_format: str) -> List[str]:
         """
         批量转换股票代码格式。
-        
+
         参数：
             symbols: 股票代码列表
             to_format: 目标格式
-        
+
         返回：
             转换后的股票代码列表
         """

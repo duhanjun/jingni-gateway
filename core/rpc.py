@@ -45,16 +45,15 @@ class InvalidRpcArguments(ValueError):
 
     error_code = "INVALID_ARGUMENT"
 
-    def __init__(self, message: str, unknown: Optional[List[str]] = None,
-                 missing: Optional[List[str]] = None):
+    def __init__(
+        self, message: str, unknown: Optional[List[str]] = None, missing: Optional[List[str]] = None
+    ):
         super().__init__(message)
         self.unknown = unknown or []
         self.missing = missing or []
 
 
-def validate_kwargs(
-    func: Any, kwargs: Dict[str, Any], args: Optional[List[Any]] = None
-) -> None:
+def validate_kwargs(func: Any, kwargs: Dict[str, Any], args: Optional[List[Any]] = None) -> None:
     """
     按函数签名校验参数。
 
@@ -80,13 +79,11 @@ def validate_kwargs(
         return
 
     params = signature.parameters
-    accepts_var_kw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     allowed = {
-        name for name, p in params.items()
-        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                      inspect.Parameter.KEYWORD_ONLY)
+        name
+        for name, p in params.items()
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
     }
 
     unknown = sorted(set(kwargs) - allowed)
@@ -103,14 +100,12 @@ def validate_kwargs(
         missing = []
         if "missing a required argument" in message:
             missing = [message.rsplit(":", 1)[-1].strip()]
-        raise InvalidRpcArguments(
-            f"参数绑定失败: {message}", missing=missing
-        ) from exc
+        raise InvalidRpcArguments(f"参数绑定失败: {message}", missing=missing) from exc
 
     missing = [
-        name for name, p in params.items()
-        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                      inspect.Parameter.KEYWORD_ONLY)
+        name
+        for name, p in params.items()
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
         and p.default is inspect.Parameter.empty
         and name not in bound.arguments
     ]
@@ -119,6 +114,7 @@ def validate_kwargs(
             f"缺少必填参数: {', '.join(missing)}",
             missing=missing,
         )
+
 
 _xtdata_module = None
 _xttrader_module = None
@@ -151,6 +147,7 @@ def initialize_modules():
 
         try:
             from config import config as _config
+
             compat_enabled = bool(getattr(_config, "XT_SDK_COMPAT", True))
         except ImportError:
             compat_enabled = True
@@ -161,6 +158,7 @@ def initialize_modules():
 
     try:
         from xtquant import xttrader
+
         _xttrader_module = xttrader
         logger.info("xttrader 模块初始化成功")
     except ImportError:
@@ -168,6 +166,7 @@ def initialize_modules():
 
     try:
         import gm.api as gm_api
+
         _gm_api_module = gm_api
         logger.info("gm.api 模块初始化成功")
     except ImportError:
@@ -220,6 +219,7 @@ def _xttrader_probe(function: str):
     if target is None:
         try:
             from xtquant.xttrader import XtQuantTrader
+
             target = XtQuantTrader
         except Exception:
             return None
@@ -238,6 +238,7 @@ def resolve_session_id(account: str) -> int:
     """
     try:
         from config import config
+
         configured = getattr(config, "QMT_SESSION_ID", None)
     except ImportError:  # pragma: no cover - 配置模块始终存在
         configured = None
@@ -291,7 +292,8 @@ def create_xttrader_instance(
     if not mini_qmt_path:
         try:
             from config import config
-            mini_qmt_path = getattr(config, 'MINI_QMT_PATH', None)
+
+            mini_qmt_path = getattr(config, "MINI_QMT_PATH", None)
         except ImportError:
             pass
 
@@ -311,9 +313,7 @@ def create_xttrader_instance(
 
         _xttrader_account = account
         _reset_xttrader_state()
-        logger.info(
-            f"XtQuantTrader 实例创建成功，账户: {account}, session_id: {session_id}"
-        )
+        logger.info(f"XtQuantTrader 实例创建成功，账户: {account}, session_id: {session_id}")
         return {
             "success": True,
             "data": f"交易实例创建成功，账户: {account}",
@@ -328,17 +328,20 @@ def create_xttrader_instance(
 def _compat_enabled() -> bool:
     try:
         from config import config
+
         return bool(getattr(config, "XT_SDK_COMPAT", True))
     except ImportError:  # pragma: no cover
         return True
 
 
 def _reset_xttrader_state() -> None:
-    _xttrader_state.update({
-        "started": False,
-        "connected": False,
-        "connect_code": None,
-    })
+    _xttrader_state.update(
+        {
+            "started": False,
+            "connected": False,
+            "connect_code": None,
+        }
+    )
 
 
 def _trader_lifecycle(function: str) -> dict:
@@ -409,8 +412,6 @@ def execute_xttrader_method(function: str, args: List[Any], kwargs: Dict[str, An
     返回：
         dict: 包含 success 和 data/error 的结果
     """
-    global _xttrader_instance
-
     if function == "create_trader":
         account = kwargs.get("account") if kwargs else None
         if account is None and args:
@@ -438,6 +439,7 @@ def execute_xttrader_method(function: str, args: List[Any], kwargs: Dict[str, An
         call_args = list(args)
         if "account" in kwargs:
             from xtquant.xttype import StockAccount
+
             account_str = kwargs.pop("account")
             account_type = kwargs.pop("account_type", "STOCK")
             kwargs["account"] = StockAccount(str(account_str), account_type)
@@ -450,17 +452,15 @@ def execute_xttrader_method(function: str, args: List[Any], kwargs: Dict[str, An
                 first_param = None
             if first_param is not None and first_param.name == "account":
                 from xtquant.xttype import StockAccount
-                call_args[0] = StockAccount(
-                    call_args[0], kwargs.pop("account_type", "STOCK")
-                )
+
+                call_args[0] = StockAccount(call_args[0], kwargs.pop("account_type", "STOCK"))
 
         result = method(*call_args, **kwargs)
         return {"success": True, "data": serialize_data(result)}
     except Exception as e:
         # T7：不回吐原始异常文本/堆栈，统一稳定错误码 + 脱敏文案
         logger.error("执行 xttrader.%s 失败: %s", function, type(e).__name__)
-        return {"success": False, "error": "xttrader 方法执行失败",
-                "error_code": "XTTRADER_ERROR"}
+        return {"success": False, "error": "xttrader 方法执行失败", "error_code": "XTTRADER_ERROR"}
 
 
 # T9：白名单判定的唯一实现在 core/whitelist.py，本模块不再重复导出 wrapper。
@@ -527,7 +527,7 @@ async def execute_rpc_call(
     args: List[Any],
     kwargs: Dict[str, Any],
     timeout: int = 30,
-    provider: Any = None
+    provider: Any = None,
 ) -> dict:
     """WS 通用 RPC 调用（T9：实现已收敛到 core.rpc_dispatch.dispatch_rpc）。
 
@@ -555,8 +555,11 @@ async def execute_rpc_call(
                 {},
                 "trade",
             )
-        return func, call_args, call_kwargs, (
-            lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")
+        return (
+            func,
+            call_args,
+            call_kwargs,
+            (lane_for_function(mod, fn) or ("trade" if mod == "gmtrade" else "data")),
         )
 
     adapter = RpcAdapter(

@@ -34,14 +34,34 @@ ERROR_NOT_SUPPORTED = "NOT_SUPPORTED"
 # 历史超时码 → 统一码（T8 判据：超时返回 TIMEOUT_MAYBE_EXECUTED）
 TIMEOUT_ALIASES = frozenset({"TIMEOUT", "TIMEOUT_MAYBE_EXECUTED"})
 
-STABLE_ERROR_CODES = frozenset({
-    ERROR_OK, ERROR_TIMEOUT_MAYBE_EXECUTED, ERROR_RPC_FAILED, ERROR_INTERNAL,
-    ERROR_RATE_LIMITED, ERROR_NOT_SUPPORTED, "NOT_WHITELISTED", "INVALID_ARGUMENT",
-    "DRY_RUN", "USE_HTTP_ENDPOINT", "USE_TRADE_ENDPOINT", "PAYLOAD_TOO_LARGE",
-    "TDX_UNAVAILABLE", "TDX_ERROR", "TDX_NOT_LOGGED_IN", "TDX_CONFIG",
-    "GM_SDK_ERROR", "GM_CONFIG", "GM_NOT_LOGGED_IN", "GM_TRADE",
-    "QMT_CONFIG", "QMT_TRADE", "JOB_NOT_FOUND", "NOT_A_LONG_JOB",
-})
+STABLE_ERROR_CODES = frozenset(
+    {
+        ERROR_OK,
+        ERROR_TIMEOUT_MAYBE_EXECUTED,
+        ERROR_RPC_FAILED,
+        ERROR_INTERNAL,
+        ERROR_RATE_LIMITED,
+        ERROR_NOT_SUPPORTED,
+        "NOT_WHITELISTED",
+        "INVALID_ARGUMENT",
+        "DRY_RUN",
+        "USE_HTTP_ENDPOINT",
+        "USE_TRADE_ENDPOINT",
+        "PAYLOAD_TOO_LARGE",
+        "TDX_UNAVAILABLE",
+        "TDX_ERROR",
+        "TDX_NOT_LOGGED_IN",
+        "TDX_CONFIG",
+        "GM_SDK_ERROR",
+        "GM_CONFIG",
+        "GM_NOT_LOGGED_IN",
+        "GM_TRADE",
+        "QMT_CONFIG",
+        "QMT_TRADE",
+        "JOB_NOT_FOUND",
+        "NOT_A_LONG_JOB",
+    }
+)
 
 # 请求级 request_id 上下文（由 main.RequestContextMiddleware 设置）
 _request_id_var: "contextvars.ContextVar[str]" = contextvars.ContextVar(
@@ -109,25 +129,34 @@ def sanitize_message(message: Any, max_len: int = 300) -> str:
 
 def _sensitive_key(name: str) -> bool:
     lowered = str(name).lower()
-    return any(part in lowered for part in (
-        "token", "secret", "password", "passwd", "api_key", "apikey",
-        "credential", "private_key",
-    ))
+    return any(
+        part in lowered
+        for part in (
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "api_key",
+            "apikey",
+            "credential",
+            "private_key",
+        )
+    )
 
 
 def redact_kwargs_keys(kwargs: Dict[str, Any]) -> Dict[str, str]:
     """T7：参数日志只记键名，敏感键的值一律不打（供 logger.debug 使用）。"""
     return {
-        str(key): ("<redacted>" if _sensitive_key(key) else "<value>")
-        for key in (kwargs or {})
+        str(key): ("<redacted>" if _sensitive_key(key) else "<value>") for key in (kwargs or {})
     }
 
 
 # ---------------------------------------------------------------------------
 # 统一 Envelope（T8）
 # ---------------------------------------------------------------------------
-def wrap_envelope(payload: Any, *, provider: str = "", request_id: str = "",
-                  elapsed_ms: Optional[float] = None) -> Any:
+def wrap_envelope(
+    payload: Any, *, provider: str = "", request_id: str = "", elapsed_ms: Optional[float] = None
+) -> Any:
     """给响应 dict 补齐 Envelope 字段，保留全部既有字段（只增不改）。
 
     - ``request_id``：当前请求上下文中的 ID（或显式传入）。
@@ -171,8 +200,9 @@ def wrap_envelope(payload: Any, *, provider: str = "", request_id: str = "",
     return out
 
 
-def error_response(message: str, code: str, *, request_id: str = "",
-                   provider: str = "", **extra: Any) -> Dict[str, Any]:
+def error_response(
+    message: str, code: str, *, request_id: str = "", provider: str = "", **extra: Any
+) -> Dict[str, Any]:
     """T9 统一 ``_error`` / ``_trade_error`` 契约的唯一实现。
 
     业务失败沿用 HTTP 200 + ``error_code``；不再提供未使用的 ``status`` 形参
@@ -187,9 +217,10 @@ def error_response(message: str, code: str, *, request_id: str = "",
     return wrap_envelope(payload, provider=provider, request_id=request_id)
 
 
-def timeout_response(message: str = "执行超时，底层调用可能仍在执行",
-                     *, request_id: str = "", provider: str = "",
-                     **extra: Any) -> Dict[str, Any]:
+def timeout_response(
+    message: str = "执行超时，底层调用可能仍在执行", *, request_id: str = "", provider: str = "", **extra: Any
+) -> Dict[str, Any]:
     """T8：超时统一返回 ``TIMEOUT_MAYBE_EXECUTED``。"""
-    return error_response(message, ERROR_TIMEOUT_MAYBE_EXECUTED,
-                          request_id=request_id, provider=provider, **extra)
+    return error_response(
+        message, ERROR_TIMEOUT_MAYBE_EXECUTED, request_id=request_id, provider=provider, **extra
+    )

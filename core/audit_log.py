@@ -52,14 +52,17 @@ def install_audit_file_handler(path: Optional[str] = None):
 
     handler.setLevel(logging.INFO)
     handler.addFilter(_RequestIdFilter())
-    handler.setFormatter(logging.Formatter(
-        "%(asctime)s - %(name)s - request_id=%(request_id)s - %(message)s"
-    ))
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s - %(name)s - request_id=%(request_id)s - %(message)s")
+    )
     for name in AUDIT_LOGGERS:
         logger = logging.getLogger(name)
         # 幂等：避免重复挂载同类 handler
-        if any(isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "") == handler.baseFilename
-               for h in logger.handlers):
+        if any(
+            isinstance(h, logging.FileHandler)
+            and getattr(h, "baseFilename", "") == handler.baseFilename
+            for h in logger.handlers
+        ):
             continue
         logger.addHandler(handler)
         # 不设 propagate=False：保持既有控制台/caplog 行为不变

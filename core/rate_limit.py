@@ -29,9 +29,7 @@ class TokenBucketLimiter:
         moment = time.monotonic() if now is None else now
         with self._lock:
             tokens, last = self._buckets.get(key, (float(self.capacity), moment))
-            tokens = min(
-                float(self.capacity), tokens + (moment - last) * self.refill
-            )
+            tokens = min(float(self.capacity), tokens + (moment - last) * self.refill)
             if tokens < 1.0:
                 self._buckets[key] = (tokens, moment)
                 self._rejected += 1
