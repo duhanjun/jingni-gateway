@@ -47,9 +47,23 @@ def test_tdx_no_longer_collapses_to_single_serial_key():
 
 def test_queue_full_returns_429_rate_limited(client, monkeypatch):
     """T3：HTTP 路径队列满统一 429 / RATE_LIMITED。"""
+
     async def full(*args, **kwargs):
         raise ExecutorQueueFull("执行队列已满: 测试注入")
 
+    class _FakeProvider:
+        """最小 xtquant provider 替身：不依赖本机是否安装 xtquant SDK。
+
+        干净 CI 无 xtquant 时 _get_ref 会先抛 RuntimeError 返回 200 NOT_SUPPORTED，
+        走不到执行器；注入替身让请求进入 runner，验证队列满 → 429 的路由层映射。
+        """
+
+        is_available = True
+
+        def get_module_reference(self, module):
+            return SimpleNamespace(get_market_data=lambda *a, **k: None)
+
+    monkeypatch.setattr(xt_api, "get_xtquant_provider", lambda: _FakeProvider())
     monkeypatch.setattr(xt_api, "run_module_call", full)
     response = client.post(
         "/api/v1/xtquant/rpc/execute",
@@ -80,9 +94,7 @@ async def test_bounded_queue_rejects_when_full(monkeypatch):
             break
         await asyncio.sleep(0.01)
     assert started.is_set()
-    second = asyncio.create_task(
-        run_module_call("t3bound", lambda: "second", lane="data")
-    )
+    second = asyncio.create_task(run_module_call("t3bound", lambda: "second", lane="data"))
     await asyncio.sleep(0)  # 让第二个调用进入有界队列
     with pytest.raises(ExecutorQueueFull):
         await run_module_call("t3bound", lambda: "third", lane="data")
@@ -103,13 +115,9 @@ async def test_slow_tdx_data_call_does_not_block_trade_lane(monkeypatch):
         release.wait(3)
         return "slow-done"
 
-    slow = asyncio.create_task(
-        run_module_call("t3tdx", slow_data, lane="data", timeout=5)
-    )
+    slow = asyncio.create_task(run_module_call("t3tdx", slow_data, lane="data", timeout=5))
     await asyncio.sleep(0.05)
-    result = await run_module_call(
-        "t3tdx", lambda: "trade-cancel-ok", lane="trade", timeout=1
-    )
+    result = await run_module_call("t3tdx", lambda: "trade-cancel-ok", lane="trade", timeout=1)
     assert result == "trade-cancel-ok"
     release.set()
     assert await slow == "slow-done"
@@ -133,8 +141,8 @@ def test_job_endpoints_run_on_bulk_lane(client, monkeypatch):
     # 后台任务需要一个跨请求存活的事件循环，故用 TestClient 上下文持有 portal
     with client as live:
         submitted = live.post(
-        "/api/v1/rpc/jobs",
-        headers=READ_HEADERS,
+            "/api/v1/rpc/jobs",
+            headers=READ_HEADERS,
             json={"module": "xtdata", "function": "download_history_data"},
         )
         assert submitted.status_code == 200
@@ -142,9 +150,7 @@ def test_job_endpoints_run_on_bulk_lane(client, monkeypatch):
         job_id = submitted.json()["job_id"]
         body = None
         for _ in range(20):
-            body = live.get(
-                f"/api/v1/rpc/jobs/{job_id}", headers=READ_HEADERS
-            ).json()
+            body = live.get(f"/api/v1/rpc/jobs/{job_id}", headers=READ_HEADERS).json()
             if body["job"]["state"] in ("succeeded", "failed", "cancelled"):
                 break
         assert body["job"]["state"] == "succeeded"
