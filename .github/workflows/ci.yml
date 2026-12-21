@@ -1,0 +1,49 @@
+# T10：离线质量门禁（lint + 单测 + 覆盖率下限 + uv lock --check + 安全测试组）
+# 单一事实源：pyproject.toml + uv.lock；requirements.txt 由 pyproject 导出（勿手工改钉版）。
+# 在 pull_request / push 上任一 job 失败即阻断合并（GitHub Actions 天然行为）。
+name: offline-ci
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+
+      # T10：依赖单一事实源 —— 锁文件与 pyproject 不一致即阻断
+      - name: Dependency lock check
+        run: uv lock --check
+
+      - name: Install project + dev extras
+        run: uv sync --frozen --extra dev
+
+      # T10：lint（风格与语法级问题，改动最小化、不自动改写）
+      - name: Lint (flake8 + black --check)
+        run: |
+          uv run flake8 core api providers models main.py config.py --select=E9,F63,F7,F82 --show-source
+          uv run black --check core api providers models main.py config.py
+
+      # T10：单测 + 覆盖率下限（低于阈值即失败）
+      - name: Unit tests with coverage floor
+        run: >-
+          uv run pytest tests/ -q
+          --cov=core --cov=api --cov=providers --cov=models
+          --cov-report=term-missing --cov-fail-under=60
+
+      # T10：安全测试组（T7/T8/T9 判据的 6 条反向断言）
+      - name: Security assertion group
+        run: uv run pytest tests/test_t10_security_group.py -q

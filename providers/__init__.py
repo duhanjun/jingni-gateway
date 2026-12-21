@@ -15,10 +15,4 @@ from .base import BaseProvider, serialize_data, SymbolConverter
 from .gm_provider import GMProvider
 from .xtquant_provider import XtQuantProvider
 
-__all__ = [
-    'BaseProvider',
-    'serialize_data',
-    'SymbolConverter',
-    'GMProvider',
-    'XtQuantProvider'
-]
+__all__ = ["BaseProvider", "serialize_data", "SymbolConverter", "GMProvider", "XtQuantProvider"]

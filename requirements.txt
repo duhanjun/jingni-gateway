@@ -1,47 +1,40 @@
 # ========================================
-# JingNiGateway 项目依赖
+# JingNiGateway 依赖（T10：单一事实源 = pyproject.toml + uv.lock）
+# ----------------------------------------
+# 本文件由 pyproject.toml 的 [project].dependencies /
+# [project.optional-dependencies].dev 导出，禁止手工维护独立钉版口径。
+# 钉版与 uv.lock 的 python_full_version >= '3.10' 解析分支一致；
+# requires-python 已统一为 >=3.10（pyproject.toml / uv.lock / CI）。
+# CI 用 `uv lock --check` 阻断漂移，用 --cov-fail-under 强制覆盖率下限。
 # ========================================
 
-# 核心框架
-fastapi==0.109.0
-uvicorn[standard]==0.27.0
-pydantic==2.5.3
-
-# WebSocket 支持
-websockets==12.0
-
-# 数据处理
+# --- 运行时（[project].dependencies）---
+# 对齐 uv.lock >=3.10 解析分支
+fastapi==0.135.1
+uvicorn[standard]==0.41.0
+pydantic==2.12.5
+websockets==16.0
+python-dotenv==1.2.2
+# 由 pyproject 下限导出（uv.lock 尚未包含这些包的解析条目，需 uv lock 重建补齐）
 pandas==2.1.4
 numpy==1.26.3
+scipy==1.13.1
+six==1.17.0
 
-# 环境配置
-python-dotenv==1.0.0
-
-# HTTP 客户端（可选）
-requests==2.31.0
-httpx==0.26.0
-
-# 测试框架（可选）
+# --- 开发/测试（[project.optional-dependencies].dev，T10 与运行时分离）---
+# 生产镜像请使用 `pip install -r requirements.txt --no-deps` 之外的显式路径，
+# 或 `uv sync --frozen`（不含 dev）；CI 用 `uv sync --frozen --extra dev`。
 pytest==7.4.4
 pytest-asyncio==0.23.3
 pytest-cov==4.1.0
-
-# ========================================
-# 开发依赖（可选）
-# ========================================
-
-# 测试
-pytest==7.4.4
-pytest-asyncio==0.23.3
-pytest-cov==4.1.0
-
-# 代码质量
 black==23.12.1
 flake8==7.0.0
 mypy==1.8.0
+httpx==0.26.0
 
 # ========================================
-# 注意：xtquant 是专有库
-# 需要从 QMT 安装目录手动复制
+# 注意（专有组件，不在依赖锁的可审计范围内）：
+# - xtquant 是专有库，需要从 QMT 安装目录手动复制
+# - gmtrade 只有 cp36-cp310 wheel，装在独立 .venv310（见 tools/requirements-gmtrade310.txt）
+# - tqcenter 从终端插件目录动态加载（T6 已加 SHA256/目录校验）
 # ========================================
-# xtquant (from QMT installation)

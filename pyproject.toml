@@ -1,15 +1,17 @@
 [project]
 name = "JingNiGateway"
-version = "1.0.0"
-description = "基于 FastAPI 和 WebSocket 的 xtquant 数据网关服务，提供完整的 A 股量化交易接口。"
+version = "2.0.0"
+description = "基于 FastAPI 和 WebSocket 的多源量化数据与交易网关，支持 xtquant、GM 和 tdxquant。"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     {name = "JingNiGateway Team"}
 ]
 keywords = [
     "xtquant",
+    "gmtrade",
+    "tdxquant",
     "fastapi",
     "websocket",
     "quantitative-trading",
@@ -20,7 +22,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -29,24 +30,26 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi>=0.100.0",
-    "uvicorn[standard]>=0.22.0",
-    "pydantic>=2.0.0",
-    "websockets>=12.0",
-    "pandas>=2.0.0",
-    "numpy>=1.24.0",
-    "python-dotenv>=1.0.0",
+    "fastapi==0.135.1",
+    "uvicorn[standard]==0.41.0",
+    "pydantic==2.12.5",
+    "websockets==16.0",
+    "pandas==2.1.4",
+    "numpy==1.26.3",
+    "scipy==1.13.1",
+    "python-dotenv==1.2.2",
+    "six==1.17.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
-    "pytest-cov>=4.0.0",
-    "black>=23.0.0",
-    "flake8>=6.0.0",
-    "mypy>=1.0.0",
-    "httpx>=0.24.0",
+    "pytest==7.4.4",
+    "pytest-asyncio==0.23.3",
+    "pytest-cov==4.1.0",
+    "black==23.12.1",
+    "flake8==7.0.0",
+    "mypy==1.8.0",
+    "httpx==0.26.0",
 ]
 
 [project.urls]
@@ -63,11 +66,11 @@ packages = ["."]
 
 [tool.black]
 line-length = 100
-target-version = ['py39', 'py310', 'py311', 'py312']
+target-version = ['py310', 'py311', 'py312']
 include = '\.pyi?$'
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
@@ -79,4 +82,8 @@ python_files = "test_*.py"
 python_functions = "test_*"
 
 [tool.uv.sources]
-# 使用默认的 PyPI 源
+# T10：依赖单一事实源 = pyproject.toml + uv.lock；requirements.txt 由本文件导出，
+# 禁止手工维护独立钉版。uv.lock 当前解析自清华镜像源
+# (https://pypi.tuna.tsinghua.edu.cn/simple/)，属私有化部署约束；
+# 重建锁文件须显式配置同一 index。CI 用 `uv lock --check` 阻断口径漂移，
+# 用 `--cov-fail-under` 强制覆盖率下限（见 .github/workflows/ci.yml）。

@@ -77,7 +77,8 @@ def print_test_config():
     print("="*60)
     print("测试配置")
     print("="*60)
-    print(f"API Key: {TEST_API_KEY}")
+    # T7：不打印 key 明文，只回布尔化状态（P2-2）
+    print(f"API Key: {'已配置' if TEST_API_KEY else '未配置'}")
     print(f"测试账户：{TEST_ACCOUNT}")
     print(f"测试股票：{TEST_STOCK}")
     print(f"测试股票列表：{TEST_STOCK_LIST}")

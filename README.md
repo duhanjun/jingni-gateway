@@ -1,462 +1,543 @@
-<<<<<<< HEAD
 # JingNiGateway
 
-<p align="center">
-  <b>基于 FastAPI 和 WebSocket 的多源量化数据网关服务</b>
-</p>
+基于 FastAPI + WebSocket 的多源量化数据与交易网关，统一接入：
 
-<p align="center">
-  <a href="#特性">特性</a> •
-  <a href="#项目结构">项目结构</a> •
-  <a href="#快速开始">快速开始</a> •
-  <a href="#api文档">API文档</a> •
-  <a href="#测试">测试</a>
-</p>
+- **xtquant / MiniQMT**：行情与类型化交易
+- **GM / 掘金量化**：`gm.api` 行情 + `gmtrade` 外部交易 sidecar
+- **tdxquant / 通达信量化**：`tqcenter` 直连行情与类型化交易
+
+当前版本：`2.0.0`
+
+> 能力边界以 [`功能矩阵.md`](功能矩阵.md) 为准：`/rpc/whitelist` 与 `/rpc/methods` 只返回“已支持”，明确不支持的函数通过 `/rpc/capabilities` 查看，并在 `/rpc/execute` 返回 `NOT_SUPPORTED`。
 
 ---
 
-## ✨ 特性
+## 最新功能
 
-- 🚀 **双源数据支持**：同时支持 **xtquant (迅投QMT)** 和 **gm (掘金量化)** 两大主流量化平台
-- 📡 **WebSocket 实时推送**：订阅式行情推送和交易事件回调
-- 🔒 **安全认证**：API Key 验证机制，支持 Header 和 Query 参数
-- 🔄 **数据序列化**：自动处理 DataFrame、NaN、Inf 等复杂数据类型
-- 🔌 **连接管理**：支持自动重连、心跳检测、连接状态追踪
-- 📚 **完整文档**：自动生成 API 文档，支持方法列表查询
-- 🎯 **零配置**：开箱即用，默认配置满足开发需求
-- 🛡️ **函数白名单**：仅允许调用白名单内的函数，保障安全
-- 🧪 **全面测试**：覆盖所有核心功能的测试用例
+### 统一接入层
+
+- 三个 Provider：`xtquant`、`gm`、`tdxquant`
+- HTTP 类型化交易端点 + 通用数据 RPC
+- 通用 RPC **不再暴露下单/撤单**，交易写操作只走 `/trade/*`
+- `/rpc/whitelist`、`/rpc/methods` 只暴露 supported；`/rpc/capabilities` 返回 supported / unsupported / runtime_missing / compat 完整矩阵，并列出 xtquant SDK 26 项缺口处置
+- 分级 API Key 认证（T1）：`X-API-Key`（read_key，只读）与 `X-Trade-Key`（trade_key，`/trade/*`），**仅 Header 传递，不接受 URL Query 传参**
+- 默认 dry-run 双开关（T1）：请求体 `live=true` + `JINGNI_ENABLE_LIVE_TRADING=1` 才产生真实委托
+- TLS 终止开关（T1）：`JINGNI_TLS_KEYFILE` / `JINGNI_TLS_CERTFILE` / `JINGNI_TLS_REQUIRE`；启用后 `/ws` 用 `wss://`
+- 审计日志补 `key_id` / `ip`（T1），不记明文 key
+- 默认监听 `127.0.0.1`，避免无意暴露到局域网
+
+### 执行与稳定性
+
+- `data` / `trade` / `bulk` 三条执行 lane（T3：按 `(module, lane)` 分有界串行执行器，`tdxquant` 不再收敛为单一 serial 队列），避免长任务饿死交易
+- 有界队列满时 429 / `RATE_LIMITED` 拒绝；真异步超时后明确返回，不再阻塞事件循环（超时后底层线程仍可能运行，靠幂等与对账兜底）
+- RPC 参数严格校验：未知参数、缺必填参数直接返回 `INVALID_ARGUMENT`
+- 阻塞函数黑名单：`xtdata.run`、`xttrader.run_forever`、`gmtrade.run` 等不再进入 RPC
+- DataFrame / NumPy / NaN / Inf / datetime 统一序列化
+
+### 交易能力
+
+| Provider | 下单 | 撤单 | 资金/持仓/委托 | 说明 |
+|---|---|---|---|---|
+| xtquant | `POST /api/v1/xtquant/trade/order` | `/trade/cancel` | `/trade/asset`、`/trade/positions`、`/trade/orders` | 代码已接入；SDK 已复制到 `.venv`，本机未启动 MiniQMT，尚未真实联调 |
+| GM | `POST /api/v1/gm/trade/order` | `/trade/cancel` | 同上 | `gmtrade` sidecar；模拟账户限价/市价、成交、按真实 `order_id`/`cl_ord_id` 撤单、幂等、立即拒单识别已验证；卖出受 T+1 限制 |
+| tdxquant | `POST /api/v1/tdxquant/trade/order` | `/trade/cancel` | 同上 | `tqcenter` 直连；模拟账户买卖、限价/市价/涨跌停价、`notify=1`、撤单、跨重启幂等已验证；真实账户待实盘 |
+
+### 幂等与交易状态
+
+- xtquant / GM：`client_order_id` 进程内幂等缓存
+- GM 撤单必须使用返回的 `order_id` 或 GM 实际 `cl_ord_id`；本地 `client_order_id` 不参与券商撤单
+- TDX：`client_order_id` 进程内缓存 + SQLite 持久化，网关重启后同 key 返回 `idempotent_replay=true`
+- TDX `notify=1` 如实返回 `pending_confirm`，不会伪装成已成交；需要在通达信客户端人工确认
+- TDX 撤单做状态对账，处理“返回 `Value=0` 但异步生效”的情况
+- GM 撤单同样做状态对账，只有委托进入 `status=5`（已撤）或 `status=12`（已过期）才返回成功
+
+### WebSocket
+
+- 连接、`ping/pong` 心跳、心跳超时关闭
+- 最大连接数限制、同 `client_id` 重连替换
+- **行情推送：默认关闭**。`JINGNI_WS_MARKET_DATA=0` 时订阅请求返回 `NOT_SUPPORTED`；回调桥接已改为 `loop.call_soon_threadsafe`，开启后仍需实盘验证。GM/TDX 没有行情 WebSocket。
+- **交易事件推送：明确不支持**。`trade_event` 只是预留消息类型；xtquant 未实现交易回调，GM 未接 `gmtrade.start()`，TDX 未接回调桥接。当前交易状态通过 `/trade/orders` 轮询；订阅请求返回 `NOT_SUPPORTED`。
+
+### GM 外部交易 sidecar
+
+`gmtrade 3.0.6` 只有 `cp36`–`cp310` wheel，不能装进 Python 3.11 的 `.venv`。因此项目使用独立的 Python 3.10 sidecar：
+
+```text
+网关(Python 3.11)
+  → GMTradeProxy
+    → tools/gmtrade_bridge.py (Python 3.10)
+      → gmtrade.order_volume / order_cancel / get_cash / get_positions / get_orders
+```
+
+- `gm.api` 继续负责行情/数据
+- `gmtrade` 负责 GM 交易与交易查询
+- sidecar 通过 JSON Lines 通信，网关退出时自动关闭
+- 当前 sidecar 只登录一个 GM 账户
 
 ---
 
-## 📁 项目结构
+## 当前验证状态
 
-```
-jingni_gateway/
-├── main.py                 # 应用入口
-├── config.py               # 配置管理
-├── core/                   # 核心模块
-│   ├── __init__.py
-│   ├── whitelist.py        # RPC 函数白名单
-│   ├── rpc.py              # RPC 执行引擎
-│   └── websocket.py        # WebSocket 连接管理
-├── api/                    # API 路由
-│   ├── __init__.py
-│   ├── deps.py             # 公共依赖
-│   ├── gm.py               # GM 接口路由
-│   └── xtquant.py          # XtQuant 接口路由
-├── providers/              # 数据源提供者
-│   ├── __init__.py
-│   ├── base.py             # 基类和工具函数
-│   ├── gm_provider.py      # GM 提供者
-│   └── xtquant_provider.py # XtQuant 提供者
-├── models/                 # 数据模型
-│   ├── __init__.py
-│   └── common.py           # 公共模型
-├── tests/                  # 测试文件
-│   ├── __init__.py
-│   ├── test_config.py      # 测试配置
-│   ├── test_api_health.py  # API 健康检查测试
-│   ├── test_api_websocket.py # WebSocket 测试
-│   ├── test_xtquant_data.py # XtQuant 数据接口测试
-│   ├── test_xtquant_trader.py # XtQuant 交易接口测试
-│   ├── test_gm_data.py     # GM 数据接口测试
-│   └── test_gm_trader.py   # GM 交易接口测试
-└── README.md               # 项目文档
+| 能力 | 状态 |
+|---|---|
+| xtquant 数据/交易代码 | 已完成接入；SDK 已复制到 `.venv`，本机未启动 MiniQMT，未真实联调 |
+| GM `gm.api` 行情 | 真实接口可用 |
+| GM `gmtrade` 模拟账户 | 限价/市价买入、隔日持仓限价卖出、市价卖出成交、按真实 `order_id`/`cl_ord_id` 撤单、幂等、立即拒单识别已验证；`position_effect=3` 已实测受理并市价成交，查询归一化为 4（按平昨处理） |
+| GM 实盘 | 未切换、未下实盘单 |
+| TDX tqcenter 登录与资产 | 支持模拟账户登录与资产查询；2026-11-24 开盘期登录正常，`cash=1000147.22`、`TotalFreeze=0`；2026-11-23 收盘后曾出现未登录状态 |
+| TDX 模拟交易 | 登录、买入/卖出、限价/市价/涨跌停价、`notify=1` 人工确认、撤单已验证；2026-11-24 开盘期限价买入→撤单回归通过；市价成交状态查询有延迟 |
+| TDX 实盘 | 券商已开放 TQ 自动下单权限，尚未做实盘小额验证 |
+| TDX 分钟数据 | 当前 mock 终端无分钟数据/Level2 缓存，2026-11-24 开盘期 `1m/5m/15m/30m/1h` 仍为空，`1d` 正常 |
+| 自动化测试 | `225 passed, 31 skipped`（xtquant live 用例在未启动 MiniQMT 时自动跳过） |
+
+> 2026-11-24 开盘期实测：TDX 模拟账户限价买入 `accepted`、可撤单，资金保持 `1000147.22`；GM 隔日持仓限价卖撤与市价卖出成交均完成。TDX 收盘后能否提交委托仍取决于终端 OMS，若返回 `-7353` 属于终端时段限制，不是网关异常。
+
+---
+
+## 项目结构
+
+```text
+jingni-gateway/
+├── main.py                     # FastAPI 入口、生命周期、WebSocket
+├── config.py                   # 环境变量驱动的配置
+├── .env.example                # 环境变量模板
+├── requirements.txt            # 主环境依赖
+├── api/
+│   ├── deps.py                 # API Key 依赖
+│   ├── xtquant.py              # /api/v1/xtquant/*
+│   ├── gm.py                   # /api/v1/gm/*
+│   └── tdxquant.py             # /api/v1/tdxquant/*
+├── core/
+│   ├── executor.py             # data/trade/bulk 执行器
+│   ├── rpc.py                  # 通用 RPC、参数校验
+│   ├── whitelist.py            # 函数白名单
+│   ├── websocket.py            # WebSocket 连接/订阅/心跳
+│   ├── xt_trade.py             # xtquant 类型化交易
+│   ├── gm_trade.py             # GM 类型化交易
+│   ├── tdx_trade.py            # TDX 类型化交易、幂等、对账
+│   └── gmtrade_proxy.py        # gmtrade sidecar 客户端
+├── providers/
+│   ├── base.py                 # Provider 基类、序列化、代码转换
+│   ├── xtquant_provider.py
+│   ├── gm_provider.py
+│   └── tdx_provider.py
+├── models/
+│   └── common.py
+├── tools/
+│   ├── gmtrade_bridge.py       # Python 3.10 JSON Lines sidecar
+│   └── requirements-gmtrade310.txt
+├── spikes/                     # TDX 实测脚本
+├── tests/                      # 单元/契约/接口测试
+├── tdx-spike-实测记录.md
+└── 代码问题评估与tdxquant接入规划.md
 ```
 
 ---
 
-## 🏗️ 架构
+## 安装
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        JingNiGateway v2.0                               │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ┌─────────────────┐          ┌─────────────────────────────────────┐   │
-│  │   HTTP API      │          │           WebSocket                 │   │
-│  │                 │          │                                     │   │
-│  │  /api/v1/rpc/*  │          │  /ws?client_id=xxx&api_key=xxx      │   │
-│  │  /api/v1/gm/*   │          │                                     │   │
-│  │  /api/v1/stats  │          │  - 行情订阅                          │   │
-│  │                 │          │  - 交易回调                          │   │
-│  └────────┬────────┘          └──────────────────┬──────────────────┘    │
-│           │                                      │                       │
-│           └──────────────────┬───────────────────┘                       │
-│                              │                                          │
-│  ┌───────────────────────────▼──────────────────────────────────────┐   │
-│  │                    ConnectionManager                              │   │
-│  │     连接管理    •    订阅管理    •    消息队列    •    心跳检测      │   │
-│  └───────────────────────────┬──────────────────────────────────────┘   │
-│                              │                                          │
-│  ┌───────────────────────────▼──────────────────────────────────────┐   │
-│  │                  RPC Executor (ThreadPool)                        │   │
-│  │   函数白名单检查  •  参数序列化  •  超时控制  •  错误处理            │   │
-│  └───────────────────────────┬──────────────────────────────────────┘   │
-│                              │                                          │
-│         ┌────────────────────┴────────────────────┐                     │
-│         │                                         │                     │
-│  ┌──────▼──────┐                         ┌───────▼───────┐              │
-│  │  xtquant    │                         │      gm       │              │
-│  │  Provider   │                         │   Provider    │              │
-│  ├─────────────┤                         ├───────────────┤              │
-│  │ • xtdata    │                         │ • gmdata      │              │
-│  │ • xttrader  │                         │ • gmtrade     │              │
-│  └─────────────┘                         └───────────────┘              │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 📦 安装
+> 路径约定：项目内路径均相对项目根目录；`<QMT_HOME>`、`<TDX_HOME>` 为外部终端安装目录占位符，按本机环境替换。
 
 ### 1. 前置要求
 
-| 组件 | 版本要求 | 说明 |
-|------|---------|------|
-| Python | 3.8 - 3.12 | 推荐使用 Python 3.10+ |
-| 迅投 QMT | 最新版 | 如需使用 xtquant 接口 |
-| 掘金量化 | 最新版 | 如需使用 gm 接口 |
+| 组件 | 要求 |
+|---|---|
+| Python | 3.10 - 3.12 |
+| 迅投 QMT | 可选；使用 xtquant 时需要 |
+| 掘金量化 | 可选；使用 GM 数据/交易时需要 |
+| 通达信金融终端 | 可选；使用 tdxquant 时需要，且需支持 TQ |
 
-### 2. 安装依赖
+### 2. 主环境
 
-```bash
-# 克隆项目
-git clone <repository-url>
-cd JingNiGateway
+以下命令均在项目根目录执行：
 
-# 创建虚拟环境
+```powershell
+uv venv --python 3.11 .venv
+uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
+```
+
+不使用 uv 时也可以：
+
+```powershell
 python -m venv .venv
-.venv\Scripts\activate  # Windows
-source .venv/bin/activate  # Linux/Mac
-
-# 安装依赖
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 3. 配置量化模块
+### 3. xtquant（可选）
 
-#### xtquant (迅投QMT)
+从 QMT 安装目录复制 `xtquant` 到项目虚拟环境：
 
-从 QMT 安装目录复制 `xtquant` 文件夹到虚拟环境：
-
-```bash
-# Windows 示例
-copy "D:\gjzq\qmt\bin.x64\Lib\site-packages\xtquant" ".venv\Lib\site-packages\"
+```powershell
+copy "<QMT_HOME>\bin.x64\Lib\site-packages\xtquant" ".venv\Lib\site-packages\"
 ```
 
-#### gm (掘金量化)
+当前机器已从 `D:\gszq\qmt\bin.x64\Lib\site-packages\xtquant` 复制到 `.venv\Lib\site-packages\xtquant`（105 个文件，约 40.6 MB），`xtquant.xtdata` 与 `xtquant.xttrader` 均可导入。默认 `MINI_QMT_PATH` 仍指向不存在的 `D:\gjzq\qmt\userdata_mini`，需用 `JINGNI_QMT_PATH` 指向实际的 `D:\gszq\qmt\userdata_mini`，并配置 `JINGNI_QMT_ACCOUNT`。
 
-```bash
-pip install gm
+### 4. GM（可选）
+
+```powershell
+uv pip install --python .\.venv\Scripts\python.exe -U gm six
 ```
+
+注意：GM SDK 在 Python 3.11 下可能要求 `pandas<2.0`；若安装时发生降级，以实际依赖解析结果为准。
+
+### 5. gmtrade sidecar（GM 交易必需）
+
+```powershell
+uv venv --python 3.10 .venv310
+uv pip install --python .\.venv310\Scripts\python.exe -r tools\requirements-gmtrade310.txt
+```
+
+验证：
+
+```powershell
+.\.venv310\Scripts\python.exe -c "import gmtrade; print(gmtrade.__version__)"
+```
+
+### 6. TDX
+
+确认通达信终端已启动并登录，且安装目录下存在：
+
+```text
+<TDX_HOME>\PYPlugins\user\tqcenter
+```
+
+配置 `JINGNI_TDX_HOME` 指向该安装目录。交易还需要配置 `JINGNI_TDX_ACCOUNT`。
 
 ---
 
-## 🚀 快速开始
+## 配置
 
-### 1. 配置服务
+不要修改 `config.py` 写死凭据。复制模板并填写 `.env`：
 
-编辑 `config.py`：
-
-```python
-class Config:
-    # MiniQMT 客户端路径（xtquant 需要）
-    MINI_QMT_PATH = r"D:\qmt\userdata_mini"
-    
-    # 资金账户
-    ACCOUNT_ID = "your-account-id"
-    
-    # API 密钥
-    API_KEY = "your-api-key"
-    
-    # 服务配置
-    API_HOST = "0.0.0.0"
-    API_PORT = 8000
-    
-    # gm (掘金量化) 配置
-    GM = GMConfig(
-        enabled=True,
-        token="your-gm-token",
-        strategy_id="your-strategy-id"
-    )
+```powershell
+copy .env.example .env
 ```
 
-### 2. 启动服务
+### 核心环境变量
 
-```bash
+| 变量 | 说明 |
+|---|---|
+| `JINGNI_READ_KEY` | read_key：只读数据接口密钥；为空时受保护接口拒绝访问 |
+| `JINGNI_TRADE_KEY` | trade_key：`/trade/*` 交易密钥，独立配置可单独吊销；未配置即拒绝交易 |
+| `JINGNI_API_KEY` | 兼容别名；未设 `JINGNI_READ_KEY` 时回退到此值，不得用于交易 |
+| `JINGNI_READ_KEY_ID` / `JINGNI_TRADE_KEY_ID` | 审计日志中的 key 标识（默认 `read` / `trade`），非明文 key |
+| `JINGNI_ENABLE_LIVE_TRADING` | `1/0` dry-run 环境级开关；默认 `0`，配合请求体 `live=true` 才下单 |
+| `JINGNI_TLS_KEYFILE` / `JINGNI_TLS_CERTFILE` | TLS 终止证书/私钥路径；两者齐备时 uvicorn 启用 `ssl_*`，`/ws` 用 `wss://` |
+| `JINGNI_TLS_REQUIRE` | `1/0` 生产强制 TLS；为 `1` 且证书无效时启动即失败 |
+| `JINGNI_API_HOST` | 监听地址，默认 `127.0.0.1` |
+| `JINGNI_API_PORT` | 端口，默认 `8000` |
+| `JINGNI_LOG_LEVEL` | 日志级别 |
+| `JINGNI_QMT_PATH` | MiniQMT `userdata_mini` 路径 |
+| `JINGNI_QMT_ACCOUNT` | QMT 资金账号 |
+| `JINGNI_GM_ENABLED` | `1/0` 是否启用 GM |
+| `JINGNI_GM_TOKEN` | 掘金 Token |
+| `JINGNI_GM_STRATEGY_ID` | 掘金策略 ID |
+| `JINGNI_GM_ACCOUNT_ID` | GM 资金账户 ID |
+| `JINGNI_GMTRADE_PYTHON` | gmtrade sidecar Python；默认 `.venv310\Scripts\python.exe` |
+| `JINGNI_GMTRADE_ENDPOINT` | 默认 `api.myquant.cn:9000`；实盘按掘金/券商指引调整 |
+| `JINGNI_TDX_ENABLED` | `1/0` 是否启用 TDX |
+| `JINGNI_TDX_HOME` | 通达信安装目录 |
+| `JINGNI_TDX_ACCOUNT` | TDX 资金账户 |
+| `JINGNI_TDX_ACCOUNT_TYPE` | 默认 `stock` |
+| `JINGNI_TDX_TIMEOUT` | 数据/交易调用超时，默认 `30` 秒 |
+| `JINGNI_TDX_CANCEL_RECONCILE_TIMEOUT` | 撤单对账超时，默认 `30` 秒 |
+| `JINGNI_TDX_POLL_INTERVAL` | 委托状态轮询间隔，默认 `1.0` 秒 |
+| `JINGNI_TDX_PENDING_IDEMPOTENCY_TTL` | `pending_confirm` 人工确认幂等窗口，默认 `21600` 秒（6 小时，覆盖交易时段） |
+| `JINGNI_TDX_IDEMPOTENCY_DB` | 默认 `data/tdx_idempotency.sqlite3` |
+
+`.env` 已在 `.gitignore` 中；不要提交 Token、API Key、账号。
+
+---
+
+## 启动
+
+```powershell
 python main.py
 ```
 
-或使用 uvicorn：
+或：
 
-```bash
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```powershell
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. 访问服务
+访问：
 
-| 端点 | 地址 | 说明 |
-|------|------|------|
-| 服务地址 | http://localhost:8000 | 根路径 |
-| API 文档 | http://localhost:8000/docs | Swagger UI |
-| 备用文档 | http://localhost:8000/redoc | ReDoc |
-| WebSocket | ws://localhost:8000/ws | WebSocket 连接 |
+| 地址 | 说明 |
+|---|---|
+| `http://127.0.0.1:8000/` | 服务信息 |
+| `http://127.0.0.1:8000/health` | 总健康检查 |
+| `http://127.0.0.1:8000/docs` | Swagger UI |
+| `http://127.0.0.1:8000/redoc` | ReDoc |
+| `ws://127.0.0.1:8000/ws?client_id=xxx`（凭据走握手 Header `X-API-Key`；启用 TLS 时用 `wss://`） | WebSocket |
 
 ---
 
-## 📖 API文档
+## API
 
-### HTTP API
+只读数据接口需要 read_key：
 
-#### xtquant RPC 执行
-
-```bash
-POST /api/v1/rpc/execute
+```http
+X-API-Key: <JINGNI_READ_KEY>
 ```
 
-**请求示例**：
+`/trade/*` 接口只接受独立的 trade_key（read_key 会被拒为 401）：
 
-```bash
-curl -X POST "http://localhost:8000/api/v1/rpc/execute" \
-  -H "X-API-Key: your-api-key" \
-  -H "Content-Type: application/json" \
+```http
+X-Trade-Key: <JINGNI_TRADE_KEY>
+```
+
+凭据一律走 Header；不接受 URL Query 传参，避免进入代理/握手日志。交易默认 dry-run：
+只有请求体带 `live=true` 且 `JINGNI_ENABLE_LIVE_TRADING=1` 时才报单，否则返回
+`error_code=DRY_RUN` 且 `data.order_submitted=false`（不产生委托）。
+
+### 通用端点
+
+| 方法 | 端点 | 说明 |
+|---|---|---|
+| GET | `/` | 服务信息与 Provider 状态 |
+| GET | `/health` | 总健康检查 |
+| GET | `/api/v1/stats` | 连接统计与各 Provider 的 supported RPC 清单 |
+| WS | `/ws` | 连接/心跳 WebSocket；行情推送默认关闭，交易事件推送未实现 |
+
+### xtquant
+
+| 方法 | 端点 | 说明 |
+|---|---|---|
+| GET | `/api/v1/xtquant/health` | 健康检查 |
+| POST | `/api/v1/xtquant/rpc/execute` | supported 内 RPC，模块 `xtdata` 或 `xttrader`；交易写操作只走 `/trade/*` |
+| GET | `/api/v1/xtquant/rpc/methods` | 已支持方法（只含 supported） |
+| GET | `/api/v1/xtquant/rpc/whitelist` | 已支持函数清单（只含 supported） |
+| GET | `/api/v1/xtquant/rpc/capabilities` | 完整能力矩阵：supported / unsupported / typed_trade |
+| POST | `/api/v1/xtquant/symbol/convert` | 代码格式转换 |
+| POST | `/api/v1/xtquant/trade/order` | 类型化下单 |
+| POST | `/api/v1/xtquant/trade/cancel` | 类型化撤单 |
+| GET | `/api/v1/xtquant/trade/orders` | 委托查询 |
+| GET | `/api/v1/xtquant/trade/asset` | 资金查询 |
+| GET | `/api/v1/xtquant/trade/positions` | 持仓查询 |
+
+### GM
+
+| 方法 | 端点 | 说明 |
+|---|---|---|
+| GET | `/api/v1/gm/health` | 健康检查，含 `gmtrade_available` |
+| POST | `/api/v1/gm/rpc/execute` | supported 内 RPC，模块 `gmdata` 或 `gmtrade`；`gmtrade` 仅三个查询；交易写操作只走 `/trade/*` |
+| GET | `/api/v1/gm/rpc/methods` | 已支持方法（只含 supported） |
+| GET | `/api/v1/gm/rpc/whitelist` | 已支持函数清单；`gmtrade` 仅 `get_cash/get_position/get_orders` |
+| GET | `/api/v1/gm/rpc/capabilities` | 完整能力矩阵：supported / unsupported / typed_trade |
+| POST | `/api/v1/gm/trade/order` | 类型化按量下单 |
+| POST | `/api/v1/gm/trade/cancel` | 撤单，支持 `order_id` 或 GM 实际 `cl_ord_id`；本地 `client_order_id` 仅用于幂等 |
+| GET | `/api/v1/gm/trade/orders` | 委托查询 |
+| GET | `/api/v1/gm/trade/asset` | 资金查询 |
+| GET | `/api/v1/gm/trade/positions` | 持仓查询 |
+
+GM 注意：
+
+- 不要调用 `gm.api.set_account_id()`；它会导致 `get_cash/get_position` 返回 `1013`。
+- 网关只 `set_token`，查询时显式传 `account_id`。
+- 交易链路为 `GMTradeService → GMTradeProxy → gmtrade_bridge → gmtrade`。
+
+### tdxquant
+
+| 方法 | 端点 | 说明 |
+|---|---|---|
+| GET | `/api/v1/tdxquant/health` | 健康检查，含 `logged_in` |
+| POST | `/api/v1/tdxquant/rpc/execute` | 仅 `tdxdata`；`tdxtrade` 不开放通用 RPC，交易写操作只走 `/trade/*` |
+| GET | `/api/v1/tdxquant/rpc/methods` | 已支持方法（只含 `tdxdata`） |
+| GET | `/api/v1/tdxquant/rpc/whitelist` | 已支持函数清单（只含 `tdxdata`） |
+| GET | `/api/v1/tdxquant/rpc/capabilities` | 完整能力矩阵：supported / unsupported / typed_trade |
+| POST | `/api/v1/tdxquant/trade/order` | 类型化下单，`notify` 三态 |
+| POST | `/api/v1/tdxquant/trade/cancel` | 撤单并做状态对账 |
+| GET | `/api/v1/tdxquant/trade/orders` | 委托查询 |
+| GET | `/api/v1/tdxquant/trade/asset` | 资金查询 |
+| GET | `/api/v1/tdxquant/trade/positions` | 持仓查询 |
+
+TDX 数据参数：
+
+- `get_stock_list` 的 `market` 是分类编码，不是 `SH/SZ/BJ`：
+  - `5` 全部 A 股
+  - `7` 上证主板
+  - `8` 深证主板
+  - `53` 北交所
+  - 其他分类值以当前终端返回为准
+- `get_market_data` 的分钟线依赖终端已下载盘后数据/Level2；当前终端 `1m/5m/15m/30m/1h` 为空，`60m` 返回错误结构。
+- `get_market_snapshot` 的 `stock_code` 只接受单个非空字符串，`field_list` 只接受字符串数组或 `None`；传 list/数字/字符串字段列表会在入口层返回 `INVALID_ARGUMENT`，不再出现 `success=true` 的空数据。批量标的请拆成多次调用。
+- `get_kzz_info` 只接受可转债代码，例如 `123039.SZ`；终端无数据包时返回空。
+
+---
+
+## 请求示例
+
+### 数据 RPC
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/tdxquant/rpc/execute" `
+  -H "X-API-Key: your-api-key" `
+  -H "Content-Type: application/json" `
   -d '{
-    "module": "xtdata",
+    "module": "tdxdata",
     "function": "get_market_data",
     "kwargs": {
-      "field_list": ["close"],
-      "stock_list": ["000001.SZ"],
+      "stock_list": ["600000.SH"],
       "period": "1d",
-      "start_time": "20240101",
-      "end_time": "20241231"
+      "count": 10
     },
     "timeout": 30
   }'
 ```
 
-**响应示例**：
+### TDX 类型化下单
 
 ```json
 {
-  "success": true,
-  "data": {
-    "000001.SZ": {
-      "close": [10.5, 10.6, 10.7]
-    }
-  },
-  "execution_time_ms": 125.5
+  "stock_code": "600000.SH",
+  "order_type": 0,
+  "order_volume": 100,
+  "price_type": 0,
+  "price": 9.66,
+  "notify": 0,
+  "client_order_id": "demo-tdx-001"
 }
 ```
 
-#### gm (掘金量化) RPC 执行
+`order_type`：`0` 买入 / `1` 卖出；`price_type`：`0` 限价 / `1` 市价 / `2` 涨停 / `3` 跌停。
 
-```bash
-POST /api/v1/gm/rpc/execute
+### GM 类型化下单
+
+```json
+{
+  "symbol": "SHSE.600000",
+  "volume": 100,
+  "side": 0,
+  "order_type": 0,
+  "price": 9.66,
+  "position_effect": 1,
+  "client_order_id": "demo-gm-001"
+}
 ```
 
-**请求示例**：
+`side`：`0` 买入 / `1` 卖出；`order_type`：`0` 限价 / `1` 市价；`position_effect`：`1` 开仓 / `2` 平仓 / `3` 平今。
 
-```bash
-curl -X POST "http://localhost:8000/api/v1/gm/rpc/execute" \
-  -H "X-API-Key: your-api-key" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "module": "gmdata",
-    "function": "history_n",
-    "kwargs": {
-      "symbol": "SZSE.002594",
-      "frequency": "1d",
-      "count": 10
-    }
-  }'
+---
+
+## WebSocket
+
+连接（凭据放在握手 Header，不放在 URL；启用 TLS 时地址改 `wss://`）：
+
+```text
+ws://127.0.0.1:8000/ws?client_id=demo
+X-API-Key: <JINGNI_READ_KEY>
 ```
 
-#### 获取可用方法列表
+订阅行情：
 
-```bash
-# xtquant 方法
-GET /api/v1/rpc/methods?module=xtdata
-
-# gm 方法
-GET /api/v1/gm/rpc/methods?module=gmdata
+```json
+{
+  "type": "subscribe_quote",
+  "stock_code": "000001.SZ",
+  "period": "tick"
+}
 ```
 
-#### 获取函数白名单
-
-```bash
-GET /api/v1/rpc/whitelist
-```
-
-#### 获取服务统计
-
-```bash
-GET /api/v1/stats
-```
-
-### WebSocket API
-
-#### Python 示例
-
-```python
-import asyncio
-import websockets
-import json
-
-async def test_ws():
-    uri = "ws://localhost:8000/ws?client_id=test_client&api_key=your-api-key"
-    async with websockets.connect(uri) as ws:
-        # 接收连接成功消息
-        welcome = await ws.recv()
-        print(f"欢迎消息: {welcome}")
-
-        # 订阅行情
-        await ws.send(json.dumps({
-            "type": "subscribe_quote",
-            "stock_code": "000001.SZ",
-            "period": "tick"
-        }))
-
-        # 接收实时行情
-        while True:
-            data = await ws.recv()
-            print(data)
-
-asyncio.run(test_ws())
-```
-
-#### WebSocket 消息类型
+消息类型：
 
 | 类型 | 方向 | 说明 |
-|------|------|------|
+|---|---|---|
 | `connected` | 服务端 → 客户端 | 连接成功 |
-| `subscribe_quote` | 客户端 → 服务端 | 订阅行情 |
+| `subscribe_quote` | 客户端 → 服务端 | 单标的订阅 |
+| `subscribe_whole_quote` | 客户端 → 服务端 | 全量行情订阅 |
 | `unsubscribe_quote` | 客户端 → 服务端 | 取消订阅 |
-| `quote_data` | 服务端 → 客户端 | 行情数据推送 |
-| `rpc_call` | 客户端 → 服务端 | RPC 调用 |
-| `rpc_response` | 服务端 → 客户端 | RPC 响应 |
-| `heartbeat` | 服务端 → 客户端 | 心跳检测 |
-| `pong` | 服务端 → 客户端 | 心跳响应 |
+| `subscribed` | 服务端 → 客户端 | 订阅成功 |
+| `whole_quote` | 服务端 → 客户端 | 全量行情推送 |
+| `quote_data` | 服务端 → 客户端 | 行情数据 |
+| `rpc_call` / `rpc_response` | 双向 | WebSocket RPC |
+| `ping` / `pong` | 双向 | 心跳 |
+| `reconnect` | 客户端 → 服务端 | 重连令牌 |
+| `trade_event` | 服务端 → 客户端 | 交易事件（预留） |
+| `error` | 服务端 → 客户端 | 错误信息 |
+
+**行情/交易事件推送默认不支持**。行情订阅需显式设置 `JINGNI_WS_MARKET_DATA=1`，否则返回 `NOT_SUPPORTED`；GM/TDX 没有行情 WebSocket。`trade_event` 仅预留，订阅会返回 `NOT_SUPPORTED`。需要实时行情请使用各 Provider 的数据 RPC 主动轮询。
+
+WebSocket RPC 只支持 `xtdata`、`xttrader`、`gmdata`、`gmtrade`；TDX 没有 WebSocket RPC（走 WS 会返回 `USE_HTTP_ENDPOINT`）。WS 的 `gmtrade` 查询走 `gm.api`，不是 `GMTradeProxy` sidecar。
 
 ---
 
-## 🧪 测试
+## 测试
 
-### 运行所有测试
-
-```bash
-pytest tests/ -v
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-### 运行特定测试
+当前基线（`.venv` 已安装 xtquant SDK，但本机未启动 MiniQMT）：
 
-```bash
-# API 健康检查
-pytest tests/test_api_health.py -v
-
-# XtQuant 数据接口
-pytest tests/test_xtquant_data.py -v
-
-# GM 数据接口
-pytest tests/test_gm_data.py -v
+```text
+225 passed, 31 skipped
 ```
 
-### 测试覆盖率
+xtquant 的 HTTP/WS live 用例会先探测 `xtdata.get_client()`；连接不到 MiniQMT 时整组跳过，不会把“终端未启动”误报成代码失败。启动 MiniQMT 并配置 `JINGNI_QMT_ACCOUNT` 后，这些用例会自动转为真实执行。
 
-```bash
-pytest tests/ --cov=. --cov-report=html
+按模块：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_capabilities.py -q
+.\.venv\Scripts\python.exe -m pytest tests/test_tdx_trade.py -q
+.\.venv\Scripts\python.exe -m pytest tests/test_gm_trade.py -q
+.\.venv\Scripts\python.exe -m pytest tests/test_gmtrade_proxy.py -q
 ```
 
----
-
-## 📋 支持的接口
-
-### xtquant (迅投QMT)
-
-#### xtdata 行情接口
-
-| 函数 | 说明 |
-|------|------|
-| `get_market_data` | 获取历史行情 |
-| `get_full_tick` | 获取 Tick 数据 |
-| `get_instrument_detail` | 获取合约详情 |
-| `get_trading_dates` | 获取交易日历 |
-| `get_financial_data` | 获取财务数据 |
-| `subscribe_quote` | 订阅行情 |
-| `download_history_data` | 下载历史数据 |
-
-#### xttrader 交易接口
-
-| 函数 | 说明 |
-|------|------|
-| `create_trader` | 创建交易实例 |
-| `order_stock` | 股票下单 |
-| `cancel_order_stock` | 撤单 |
-| `query_stock_asset` | 查询资金 |
-| `query_stock_positions` | 查询持仓 |
-| `query_stock_orders` | 查询订单 |
-
-### gm (掘金量化)
-
-#### gmdata 数据接口
-
-| 函数 | 说明 |
-|------|------|
-| `history_n` | 获取历史行情 |
-| `history` | 获取历史行情 |
-| `get_instruments` | 获取标的信息 |
-| `get_trading_dates` | 获取交易日历 |
-| `stk_get_fundamentals_*` | 获取财务数据 |
-| `stk_get_daily_*` | 获取每日数据 |
-
-#### gmtrade 交易接口
-
-| 函数 | 说明 |
-|------|------|
-| `order_volume` | 按量下单 |
-| `order_value` | 按价值下单 |
-| `order_cancel` | 撤单 |
-| `get_cash` | 获取资金 |
-| `get_position` | 获取持仓 |
-| `get_orders` | 获取订单 |
+测试不会主动下实盘单；TDX/GM 真实交易需要交易时段和显式配置。真实终端联调按 `真实环境联调清单.md` 执行。
 
 ---
 
-## 🔧 开发指南
+## P1 整改落地状态（T3–T6）
 
-### 代码规范
+> 对应 `Docs/code-audit-2026-12-16.md` §8；每条改动以 T 编号标注，便于追溯。
 
-- 使用 Python 3.8+ 特性
-- 遵循 PEP 8 编码规范
-- 类名使用 PascalCase
-- 函数和变量使用 snake_case
-- 常量使用 UPPER_SNAKE_CASE
+- **T3 执行器**：每个 `(module, lane)` 一个**有界**串行队列（`core/executor.py`），队列满抛 `ExecutorQueueFull`，HTTP 统一 429 / `RATE_LIMITED`；`tdxquant` 不再单键收敛为 `serial`，data / trade / bulk 各自隔离，慢数据调用不再堵住撤单。`download_*` 长任务划入 `bulk` lane 并可经 `POST /api/v1/rpc/jobs` job 化、`GET /api/v1/rpc/jobs/{job_id}` 轮询；`GET /api/v1/metrics/executor` 返回队列深度/容量/拒绝数。`JINGNI_TDX_STRICT_SERIAL=1` 可对 tqcenter 全部调用加进程级互斥锁（**会重新引入队头阻塞，默认关闭**）。
+- **T4 幂等**：`core/idempotency.py` 提供三 provider 共用的 SQLite 表 `order_idempotency`（唯一索引 `(client_order_id, provider)`，含 `params_hash` / `broker_order_id` / `state`），GM / XtQuant / TDX 交易服务均接入；进程内缓存为一级快路径，缓存丢失时从表重放并返回 `idempotent_replay=true`，不产生第二笔委托。启动时 `reconcile_at_startup` 将本地 `accepted` 但券商查不到的委托标为 `UNKNOWN` 并告警；仅在存在待对账行时才查券商。**部署须显式配置 `JINGNI_IDEMPOTENCY_DB`**（缺省关闭，避免开发/CI 多轮复用同一库造成误重放）。
+- **T5 网关层**：每 key 令牌桶限流（429 / `RATE_LIMITED`）、HTTP 请求体与 WS 单帧上限、WS 每连接消息速率上限、`TrustedHostMiddleware`（`JINGNI_TRUSTED_HOSTS`）、可信代理头部白名单（`JINGNI_TRUSTED_PROXY_IPS`，仅采信白名单代理的 `X-Forwarded-For` / `X-Forwarded-Proto`；其余转发头一律剥离）、WS dispatcher 任务由 `ConnectionManager` 持有并在 `disconnect` 取消，出站队列有界（`JINGNI_WS_QUEUE_MAXSIZE`）。`uvicorn.run(..., proxy_headers=False)`，转发头部只由本仓中间件裁决。
+- **T6 信任边界**：`JINGNI_GMTRADE_ENDPOINT` 严格 `host:port` + 主机白名单、`JINGNI_GMTRADE_PYTHON` 限定项目内 `.venv310` 解释器，非法值启动即失败；`core/gmtrade_proxy.py` 在 `Popen` 前复核；`tools/gmtrade_bridge.py` 在 `set_endpoint` 前复核；`providers/tdx_provider.py` 取消 `sys.path.append` 外部目录，改为显式 `importlib` 加载 + 目录归属/符号链接/权限/可选 SHA256 校验。**数字签名/哈希基准、TLS 证书与真实密钥分发属外部动作**，本仓只提供校验入口，不内置任何凭据或证书。
 
-### 添加新的 RPC 函数
+### 部署边界与信任边界（D2 决策，T6）
 
-1. 在 `core/whitelist.py` 中添加函数到白名单
-2. 在相应的 provider 中实现功能
-3. 添加测试用例
+**决策**：网关保留交易职责（D1 现状不变），但按部署边界分三档强制配套控制；跨档升级需逐档满足全部条目，不得跳档。
 
-### 添加新的 Provider
+| 档位 | 监听与网络 | 传输与鉴权 | 代理与主机 | 幂等与审计 | 外部动作（需另行授权） |
+|---|---|---|---|---|---|
+| **本机 / 开发** | `JINGNI_API_HOST=127.0.0.1`；不开端口映射 | 明文 HTTP 可接受；`JINGNI_ENABLE_LIVE_TRADING=0`（默认 dry-run） | `JINGNI_TRUSTED_HOSTS=localhost,127.0.0.1`；`JINGNI_TRUSTED_PROXY_IPS` 留空 | 可用进程内缓存；`JINGNI_IDEMPOTENCY_DB` 可留空 | 无 |
+| **局域网 / 内网** | 绑定内网地址 + 主机防火墙/IP 白名单；禁止公网入站 | **必须** `JINGNI_TLS_REQUIRE=1` 或反向代理 TLS 终止，`/ws` 用 `wss://`；`X-API-Key` / `X-Trade-Key` 分级，分别轮换 | `JINGNI_TRUSTED_HOSTS` 显式列内网域名；反代在内则把反代 IP 写入 `JINGNI_TRUSTED_PROXY_IPS`，其余转发头剥离 | **必须**配置 `JINGNI_IDEMPOTENCY_DB` 并开启启动对账；审计日志含 `key_id` / `ip` | 签发/部署内网 TLS 证书、分发分级密钥 |
+| **公网 / 跨组织** | 仅经反向代理暴露，网关不直接监听公网；网络层 IP 白名单 | 强制 TLS + `wss://`；`JINGNI_ENABLE_LIVE_TRADING` 默认 0，实盘需单独审批并保留 `live=true` 请求级开关 | 严格 `JINGNI_TRUSTED_HOSTS` + 单一可信反代 IP；`uvicorn` 不采信转发头 | 统一 SQLite 幂等表 + 启动对账 + 独立审计落盘；每 key 限流按实测容量调优 | 证书链与轮换流程、密钥分发与吊销流程、D1 书面结论 |
 
-1. 继承 `providers/base.py` 中的 `BaseProvider`
-2. 实现所有抽象方法
-3. 在 `main.py` 中注册 provider
+**共同约束**：三档均不接受 URL Query 传参（T1）；`download_*` 长任务走 bulk/job；`JINGNI_GMTRADE_ENDPOINT` / `JINGNI_GMTRADE_PYTHON` 非法值启动即失败；`tqcenter` 插件目录只从配置的 `JINGNI_TDX_HOME` 内加载。**未在仓内落地的外部动作**：TLS 证书生成与部署、真实密钥分发与吊销、券商侧对账接口的生产联调、可信反代的具体配置与 IP 清单。
 
 ---
 
-## 📄 许可证
+## 已知限制
+
+1. **xtquant 未真实联调**：SDK 已复制到 `.venv`，但本机未启动 MiniQMT；默认 `MINI_QMT_PATH` 指向不存在的 `D:\gjzq\qmt\userdata_mini`，账户 ID 为空。
+2. **实时推送默认关闭**：行情 WebSocket 需 `JINGNI_WS_MARKET_DATA=1`，且未做实盘验证；交易事件推送未实现；GM/TDX 没有行情 WS；交易状态请用 `/trade/orders` 轮询。
+3. **GM 高级交易未实现**：`gmtrade` 只有 `get_cash/get_position/get_orders` 三个查询 action，以及类型化 `order_volume/order_cancel`；信用、期权、基金、IPO、债券、算法单等不开放。
+4. **GM sidecar 单账户**：当前只登录一个 `JINGNI_GM_ACCOUNT_ID`；多账户需要改成按账户路由。
+5. **TDX 分钟数据缺失**：当前 mock 终端无 `.lc1/.lc5` 等分钟缓存，`1m/5m/15m/30m/1h` 为空；`1d` 正常。网关无法凭空补齐，需终端下载/开通数据。
+6. **TDX 收盘后 OMS 行为不稳定**：连续竞价时段已实测可下单/撤单；收盘后能否提交取决于终端 OMS，需按实际返回判断。
+7. **TDX `notify=1` 需人工确认**：已验证 `pending_confirm` → 客户端确认 → `open` → 撤单；pending 重放会查询真实委托并对账（返回 `pending_reconciled=true`），不再返回陈旧 `pending_confirm`。实测客户端 pending 可存活 51 分钟，因此 pending 幂等窗口默认改为 6 小时（覆盖交易时段），避免 30 分钟后重放再发一个仍可确认的信号。
+8. **TDX 委托状态查询有延迟**：市价卖出成交后约 20 秒内查询仍可能显示 `open`，应以持仓和资金变化对账，不能只看委托状态。
+9. **GM `last_tick` 不可用且会占用数据 lane**：2026-11-24 盘中返回 `1030`，收盘后偶发 `UnicodeDecodeError`，15:00 仍为 `1030`；该调用会短时占住 GM 单线程数据 lane。`current_price` 14:47 客户端 45 秒超时、服务端 48.8 秒才成功，14:53 重试 22.9 秒、15:00 26.3 秒；调用方超时应至少 60 秒，采集脚本已把 `current_price` 放到 `last_tick` 之前，业务侧不要主动调用 `last_tick`。
+10. **未推送远端、未改写 Git 历史**：旧凭据清理需单独授权。
+
+---
+
+## 相关文档
+
+- [`功能矩阵.md`](功能矩阵.md)：已支持 / 明确不支持 / 类型化交易能力边界
+- `tdx-spike-实测记录.md`：TDX tqcenter、notify、幂等、gmtrade sidecar 实测记录
+- `代码问题评估与tdxquant接入规划.md`：历史问题评估与接入规划
+- `方案复核意见与优化建议.md`：对评估方案的外部复核意见
+
+---
+
+## License
 
 MIT License
-
----
-
-## 🤝 贡献
-
-欢迎提交 Issue 和 Pull Request！
-=======
-# jingni-gateway
->>>>>>> ade59ef18e65f9c8b222be5d8dc9a8a10041b5b6

@@ -12,6 +12,8 @@ JingNiGateway XtTrader 交易模块接口测试
 
 import pytest
 from fastapi.testclient import TestClient
+
+pytest.importorskip("xtquant", reason="需要本机安装 QMT/xtquant SDK")
 import sys
 import os
 from datetime import datetime
@@ -29,6 +31,12 @@ from tests.test_config import (
     _print_result,
     print_test_header,
     print_data_summary
+)
+from tests.xtquant_runtime import XTQUANT_RUNTIME_AVAILABLE
+
+pytestmark = pytest.mark.skipif(
+    not (XTQUANT_RUNTIME_AVAILABLE and TEST_ACCOUNT),
+    reason="需要运行中的 MiniQMT 交易服务，并配置 JINGNI_QMT_ACCOUNT",
 )
 
 
